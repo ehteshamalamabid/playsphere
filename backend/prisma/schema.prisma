@@ -1,0 +1,160 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  OWNER
+  EMPLOYEE
+  CUSTOMER
+}
+
+enum AccountStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum StationStatus {
+  AVAILABLE
+  IN_USE
+  MAINTENANCE
+  INACTIVE
+}
+
+enum SessionStatus {
+  ACTIVE
+  COMPLETED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  REFUNDED
+}
+
+model User {
+  id           String        @id @default(cuid())
+  name         String
+  email        String        @unique
+  passwordHash String
+  role         UserRole
+  status       AccountStatus @default(ACTIVE)
+  deactivatedAt DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  reservationsCreated Reservation[] @relation("ReservationCreatedBy")
+  reservations        Reservation[] @relation("ReservationCustomer")
+  sessionsStarted     GamingSession[] @relation("SessionStartedBy")
+  sessionsEnded       GamingSession[] @relation("SessionEndedBy")
+  sessions            GamingSession[] @relation("SessionCustomer")
+  paymentsRecorded    Payment[] @relation("PaymentRecordedBy")
+
+  @@index([role, status])
+}
+
+model StationCategory {
+  id             String    @id @default(cuid())
+  name           String
+  baseHourlyRate Decimal   @db.Decimal(12, 2)
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  stations Station[]
+}
+
+model Station {
+  id                 String        @id @default(cuid())
+  stationNumber      String        @unique
+  categoryId         String
+  status             StationStatus @default(AVAILABLE)
+  hourlyRateOverride Decimal?      @db.Decimal(12, 2)
+  deactivatedAt      DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  category     StationCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  reservations Reservation[]
+  sessions     GamingSession[]
+
+  @@index([categoryId, status])
+}
+
+model Reservation {
+  id          String   @id @default(cuid())
+  customerId  String?
+  stationId   String
+  createdById String?
+  startAt     DateTime
+  endAt       DateTime
+  status      String
+  guestName   String?
+  guestContact String?
+  cancelledAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  customer  User?    @relation("ReservationCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  station   Station  @relation(fields: [stationId], references: [id], onDelete: Restrict)
+  createdBy User?    @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  sessions  GamingSession[]
+
+  @@index([stationId, startAt, endAt, status])
+  @@index([customerId, startAt])
+  @@index([createdById])
+}
+
+model GamingSession {
+  id                String        @id @default(cuid())
+  stationId         String
+  customerId        String?
+  reservationId     String?
+  startedById       String
+  endedById         String?
+  guestName         String?
+  guestContact      String?
+  startAt           DateTime
+  endAt             DateTime?
+  durationSeconds   Int?
+  appliedHourlyRate Decimal?      @db.Decimal(12, 2)
+  totalCharge       Decimal?      @db.Decimal(12, 2)
+  status            SessionStatus @default(ACTIVE)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  station     Station      @relation(fields: [stationId], references: [id], onDelete: Restrict)
+  customer    User?        @relation("SessionCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  reservation Reservation? @relation(fields: [reservationId], references: [id], onDelete: SetNull)
+  startedBy   User         @relation("SessionStartedBy", fields: [startedById], references: [id], onDelete: Restrict)
+  endedBy     User?        @relation("SessionEndedBy", fields: [endedById], references: [id], onDelete: SetNull)
+  payments    Payment[]
+
+  @@index([stationId, status])
+  @@index([customerId, startAt])
+  @@index([reservationId])
+  @@index([startedById])
+}
+
+model Payment {
+  id           String        @id @default(cuid())
+  sessionId    String?
+  recordedById String
+  amount       Decimal       @db.Decimal(12, 2)
+  method       String
+  status       PaymentStatus @default(PENDING)
+  paidAt       DateTime?
+  reference    String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  session     GamingSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  recordedBy  User          @relation("PaymentRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([sessionId])
+  @@index([recordedById])
+  @@index([createdAt])
+}

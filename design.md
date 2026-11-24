@@ -1,0 +1,221 @@
+# PlaySphere — UX and Interface Design Specification
+
+**Status:** Product-aligned design direction  
+**Source:** PlaySphere PRD v1.0  
+**Note:** The PRD specifies usability goals and workflows, but does not prescribe colors, typography, component library, exact screen layouts, or branding rules. Those visual choices remain design decisions.
+
+## 1. Design goals
+
+- Make everyday café operations understandable and efficient.
+- Present station availability and reservation information clearly.
+- Provide role-aware navigation and actions.
+- Keep forms understandable with useful validation messages.
+- Support desktop and mobile screen sizes and modern browsers.
+- Keep guest-customer operations employee-led.
+- Prioritize the Must Have MVP.
+
+## 2. Information architecture
+
+### Public / unauthenticated
+- Login
+- Customer registration
+- Public facility/category and applicable pricing information, if enabled by the café
+
+### Customer
+- Customer home / facilities
+- Station or facility availability
+- Create reservation
+- My reservations / booking history
+- Reservation detail and cancellation action according to policy
+- My account
+- Own payment records, where available
+
+### Employee
+- Operations overview
+- Station availability
+- Reservations (operational view)
+- Create reservation on behalf of a customer / guest service entry
+- Start gaming session
+- Active sessions
+- Complete session and view calculated charge
+- Record payment
+- Operational payment/session history
+- Own account
+
+### Owner
+- Owner dashboard
+- Employees
+- Station categories
+- Stations
+- Pricing configuration
+- All reservations
+- Gaming sessions
+- Payment and transaction records
+- Revenue summary / historical records
+- Own account
+
+Navigation must not be treated as authorization: API permissions remain authoritative.
+
+## 3. Key screens and content
+
+### 3.1 Authentication
+**Login**
+- Email
+- Password
+- Submit action
+- Validation and authentication error feedback
+
+**Customer registration**
+- Required registration fields (exact field list to be confirmed)
+- Unique email validation
+- Password handling consistent with secure backend hashing
+
+Employee accounts are created/managed by the owner; the PRD does not describe public employee self-registration.
+
+### 3.2 Owner dashboard
+Show the operational overview required by FR-31/FR-32:
+- Total stations
+- Available stations
+- Occupied stations
+- Active gaming sessions
+- Upcoming reservations
+
+Provide access to recorded revenue summaries for a selected period (FR-33). Dashboard figures should come from persisted system data and reflect a consistent reporting period.
+
+### 3.3 Station and category management
+**Category list/detail/form**
+- Category name
+- Base hourly rate
+- Active/inactive management if category deactivation is supported
+- Validation that base rate is valid
+
+**Station list/detail/form**
+- Unique station number (e.g. PC-01)
+- Category
+- Operational status: AVAILABLE, IN_USE, MAINTENANCE, INACTIVE
+- Station-specific price override where enabled
+
+Clearly distinguish operational status from booking status. Do not allow a maintenance or inactive station to be offered as available.
+
+### 3.4 Customer reservation flow
+1. Show facilities/stations and applicable pricing.
+2. Let customer choose a station/facility and date/time.
+3. Show availability result.
+4. Allow submission only when eligible.
+5. Display saved reservation and its status.
+6. Provide cancellation request/action only according to the café's confirmed policy.
+
+Availability must be rechecked on the server at submission time; a previously displayed available state can become stale.
+
+### 3.5 Employee reservation workflow
+- Operational reservation list.
+- Create a reservation on behalf of a customer.
+- Record a guest service/reservation where applicable.
+- Show station, schedule, customer/guest reference, and status.
+- Prevent overlap with another confirmed reservation.
+
+### 3.6 Gaming session workflow
+**Start**
+- Select available station.
+- Identify registered customer or enter guest details as allowed.
+- Confirm start action.
+- Display recorded start time and active state.
+
+**Active session**
+- Show station, customer/guest, and start time.
+- Provide end-session action to authorized staff.
+
+**Complete**
+- Show end time, duration, applicable rate, calculated charge.
+- Record completion and make it available in session history.
+
+Billing presentation must follow the café's validated duration/rounding policy. Do not invent a rounding rule in the interface.
+
+### 3.7 Payment workflow
+- Associate payment with relevant service/session.
+- Enter amount, payment method, and transaction date/time.
+- Display applicable payment state (e.g. pending, paid, refunded where supported).
+- Show confirmation and retain transaction history.
+
+Payment methods and partial/advance/refund behavior must follow decisions from the café.
+
+### 3.8 History and reports
+- Customer: own booking history and own payment records where available.
+- Employee: operational records within permissions.
+- Owner: all reservations and payment/transaction review, sessions, historical records, and selected-period revenue summary.
+
+## 4. Reusable interface components
+
+- Role-aware application shell and navigation.
+- Form fields with labels, required indicators, inline validation, and error summary.
+- Status indicators for station and reservation/session/payment states.
+- Station availability list/grid.
+- Reservation schedule/list.
+- Session summary and charge breakdown.
+- Payment entry and transaction table.
+- Dashboard metric cards.
+- Empty, loading, success, and error states.
+- Responsive navigation for narrow screens.
+
+These are proposed UI components to support PRD workflows.
+
+## 5. Status presentation
+
+### Station operational status
+| Status | Meaning |
+|---|---|
+| AVAILABLE | Eligible for allocation, subject to reservation/time checks |
+| IN_USE | Currently assigned to an active session |
+| MAINTENANCE | Cannot be assigned to a new session |
+| INACTIVE | Not operationally available |
+
+### Reservation status
+The PRD requires a reservation status but does not define its full state vocabulary. Final labels and transitions must be agreed with the café. At minimum, the UI should distinguish a confirmed booking from cancelled or otherwise non-confirmed bookings once those states are defined.
+
+### Payment status
+The PRD gives examples: pending, paid, refunded, where supported by the final workflow.
+
+## 6. Responsive behavior
+
+- Desktop: use available width for operational tables, station grids, and dashboard summaries.
+- Tablet: allow grids to wrap and tables to scroll or transform into readable cards.
+- Mobile: prioritize key status, customer, time, and action; use compact navigation and stacked forms.
+- Do not hide validation messages or critical booking/session details at small widths.
+
+## 7. Accessibility and usability guidance
+
+The PRD requires an understandable interface and useful validation. Implementation guidance:
+- Associate labels with form controls.
+- Ensure keyboard-accessible actions and visible focus.
+- Do not communicate state by color alone; include text labels.
+- Use clear date/time formats and currency formatting appropriate to the café's configured currency.
+- Confirm consequential actions such as ending a session or cancelling a reservation.
+- Explain why a station/time is unavailable.
+- Keep error messages actionable and avoid exposing internal errors.
+
+## 8. Visual direction — decisions to make
+
+The PRD does not specify a visual identity. Before implementation, choose and document:
+- Brand colors and logo usage.
+- Typography scale.
+- Icon style.
+- Component library or custom component approach.
+- Currency display convention.
+- Date/time display convention.
+- Exact desktop/mobile breakpoints.
+
+Do not interpret these design choices as requirements stated in the PRD.
+
+## 9. UX acceptance checklist
+
+- [ ] Navigation and available actions reflect user role.
+- [ ] Customer can view facilities/pricing and manage own reservations.
+- [ ] Employee can see availability and perform permitted operational workflows.
+- [ ] Owner can manage staff, stations, categories, and pricing.
+- [ ] Station status is clear and consistent.
+- [ ] Availability is revalidated before reservation confirmation.
+- [ ] Session start/end and charge details are understandable.
+- [ ] Payment entry and history are clear.
+- [ ] Forms show useful validation messages.
+- [ ] Layout works on desktop and mobile.
+- [ ] Restricted data/actions are not exposed through the UI or API.

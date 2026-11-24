@@ -1,0 +1,170 @@
+# PlaySphere — Development Plan
+
+**Baseline:** PlaySphere PRD v1.0  
+**Planning principle:** Deliver and test the Must Have MVP before optional enhancements.
+
+## 1. Delivery objective
+
+Deliver a functional single-café web application with:
+- React.js frontend.
+- Node.js 24 LTS / Express.js backend.
+- Prisma ORM 7 and PostgreSQL 18.
+- JWT authentication and bcrypt password hashing.
+- Owner, Employee, and Customer roles.
+- Station/category/pricing management.
+- Reservations, sessions, charge calculation, payment recording.
+- Basic owner dashboard.
+- API, database, and security tests.
+- Documentation and deployment.
+
+## 2. Priorities
+
+### Must Have — release gate
+Registration/login; three account roles; secure password storage; role-based access; station/category management; category pricing; station availability; reservations; session tracking; charge calculation; payment recording; basic owner dashboard.
+
+### Should Have — after core workflows
+Station-specific price overrides; reservation/session history; revenue summaries; customer booking history; improved operational reporting; guest customer management.
+
+### Could Have — future only
+Online payment gateway; automated booking notifications; advanced revenue analytics; multi-branch support; loyalty/membership; promotions/discounts.
+
+Do not let future features delay the MVP.
+
+## 3. Phases and work packages
+
+The phase sequence follows the PRD's 11-phase delivery plan. Phases may overlap where practical.
+
+| Phase | Work | Key outputs / exit criteria |
+|---|---|---|
+| 1. Requirements & database design | Confirm unresolved policies; define entities, relationships, constraints, ER diagram | Approved schema design; policy questions logged |
+| 2. Backend setup & data modeling | Initialize Node/Express project; configure Prisma 7/PostgreSQL; create schema and migrations | API starts; database connects; migrations apply |
+| 3. Authentication & users | Registration, login, bcrypt, JWT, active/inactive accounts, owner employee management | Auth flows pass; protected routes enforce roles |
+| 4. Stations & categories | Category CRUD and base hourly rate; station registration, unique number, status; authorized employee access | Categories/stations manageable; status and uniqueness rules tested |
+| 5. Reservations | Customer bookings, employee-created guest/on-behalf workflows, availability and overlap checks, cancellation workflow | Conflicting confirmed bookings rejected; ownership enforced |
+| 6. Gaming sessions | Start/end session; station assignment; duration and price calculation; history | No duplicate active station session; charges reproducible |
+| 7. Payments | Record amount/method/date and association; status/history; owner transaction review | Payment records validated and retained |
+| 8. React frontend | Responsive role-aware screens and forms | Core journeys usable on desktop/mobile |
+| 9. API integration & testing | Connect UI to REST API; Postman collection; functional and integration tests | End-to-end MVP workflows pass |
+| 10. Security & bug fixing | Authorization review, input validation, error handling, conflict/race tests, regression fixes | Security and data-integrity acceptance criteria pass |
+| 11. Deployment & documentation | Deploy frontend/API/database; README and project documentation; demonstration prep | Deployed application and handover documentation |
+
+## 4. Suggested implementation order within phases
+
+1. Establish repository structure and environment configuration.
+2. Model core entities and constraints before building workflows.
+3. Implement authentication and role enforcement.
+4. Implement categories/stations before reservations and sessions.
+5. Build reservation conflict prevention before exposing booking UI.
+6. Build session lifecycle and charge calculation before payment recording.
+7. Build dashboard from persisted operational data.
+8. Integrate frontend incrementally with completed API modules.
+9. Test all critical business rules and role boundaries.
+10. Deploy only after migrations, environment variables, and smoke tests are verified.
+
+This ordering elaborates the PRD phases; it does not change their priority.
+
+## 5. Milestones
+
+| Milestone | Completion definition |
+|---|---|
+| M1 — Design baseline | Requirements, unresolved decisions, ER model and architecture documented |
+| M2 — Backend foundation | Express service and PostgreSQL/Prisma migration workflow run |
+| M3 — Secure access | Registration/login and role-protected API work |
+| M4 — Facility operations | Category and station management work |
+| M5 — Booking workflow | Reservation creation and conflict prevention work |
+| M6 — Session and billing | Session start/end, duration and charge calculation work |
+| M7 — Payments | Employee payment recording and owner review work |
+| M8 — MVP UI | Core owner, employee, and customer journeys integrated |
+| M9 — Verified MVP | Functional, API, database, and security tests pass |
+| M10 — Delivery | Deployed app, README, Postman collection, diagrams, presentation materials |
+
+## 6. Testing plan
+
+### Functional tests
+- Registration and login.
+- Role-specific access.
+- Category and station management.
+- Availability and reservation creation/cancellation.
+- Session start and completion.
+- Duration and charge calculation.
+- Payment recording and review.
+- Dashboard counts and revenue summaries.
+
+### API tests
+- Valid request returns expected response.
+- Invalid request returns appropriate error.
+- Missing/invalid JWT is rejected.
+- Role-inappropriate request is rejected.
+- Customer cannot access another customer's private records.
+- Duplicate email/station number is rejected.
+- Conflicting reservation/session operations are handled correctly.
+
+### Database tests
+- Foreign keys enforced.
+- Unique constraints enforced.
+- Required fields cannot be omitted.
+- Decimal money precision retained.
+- Historical records remain consistent after deactivation.
+- Multi-record operations do not leave inconsistent station/session state.
+
+### Security tests
+- No plaintext passwords.
+- JWT verification works.
+- Restricted resources cannot be accessed by unauthorized users.
+- Input validation is enforced.
+- Secrets are not exposed in frontend code or public repository.
+
+## 7. Acceptance checklist
+
+- [ ] Customer registration and login work.
+- [ ] Owner, Employee, and Customer permissions are enforced.
+- [ ] Owner can manage employees.
+- [ ] Categories have valid base hourly rates.
+- [ ] Stations have unique station numbers and one category each.
+- [ ] Station states are maintained correctly.
+- [ ] Availability check prevents overlapping confirmed reservations.
+- [ ] Employees can start and complete sessions for customers/guests.
+- [ ] Duration and charges are calculated using confirmed café policy.
+- [ ] Payments are recorded with required transaction details.
+- [ ] Owner can review operational and revenue summaries.
+- [ ] Historical records survive deactivation.
+- [ ] Responsive UI works in modern desktop/mobile browsers.
+- [ ] API, database, and security tests pass.
+- [ ] Deployment and documentation deliverables are available.
+
+## 8. Risks and mitigations
+
+| Risk from PRD | Mitigation in plan |
+|---|---|
+| Reservation conflicts | Atomic booking workflow, conflict checks, concurrent-request tests |
+| Pricing inaccuracies | Central pricing service, decimal money fields, policy sign-off, calculation tests |
+| Unauthorized access | Server-side JWT and role checks, ownership checks, negative authorization tests |
+| Database inconsistency | Transactions for related state changes, constraints, integrity tests |
+| Semester/team constraints | MVP-first sequencing; defer Could Have features |
+
+## 9. Dependencies and unresolved policy decisions
+
+Before finalizing affected workflows, obtain café decisions on:
+- Cancellation policy.
+- Advance payment.
+- Minimum/maximum booking duration.
+- Session billing and rounding.
+- Station-specific pricing conditions.
+- Supported payment methods.
+- Guest-customer identification.
+
+The project plan should track these as decisions, not assume defaults.
+
+## 10. Deliverables
+
+- Functional web application and React frontend.
+- Node.js/Express backend.
+- PostgreSQL database and Prisma models/migrations.
+- REST API and authentication/authorization.
+- Postman API collection.
+- GitHub repository.
+- Deployed application.
+- README and project documentation.
+- ER diagram and use-case diagram.
+- Project proposal/final report.
+- Demonstration and presentation materials.

@@ -1,0 +1,380 @@
+# PlaySphere — Database Schema Design
+
+**Database:** PostgreSQL 18  
+**ORM:** Prisma ORM 7 / Prisma Client  
+**Identifier strategy:** CUID-based identifiers  
+**Status:** Proposed logical schema derived from the PRD; confirm open policy choices before production migration.
+
+## 1. Design principles
+
+- Model the PRD's major entities: Users, Station Categories, Stations, Reservations, Gaming Sessions, Payments, and relevant operational/pricing data.
+- Use unique primary identifiers and foreign keys.
+- Enforce unique email and station number.
+- Require valid category base hourly rates.
+- Use decimal types for money.
+- Maintain timestamps.
+- Preserve historical records when accounts/stations/categories are deactivated.
+- Prevent overlapping confirmed reservations and simultaneous active sessions.
+- Keep the project in JavaScript; Prisma-generated/configuration TypeScript-related files do not imply a TypeScript application.
+
+## 2. Entity relationship overview
+
+```text
+User 1 -------- * Reservation * -------- 1 Station
+  |                                         |
+  |                                         * -------- 1 StationCategory
+  |
+  | 1 -------- * GamingSession * -------- 1 Station
+                       |
+                       | 1 -------- * Payment
+
+Reservation / GamingSession may refer to a registered User
+or carry guest-customer details captured by employee workflows.
+```
+
+The guest relationship is intentionally shown as an unresolved modeling choice. The PRD requires guest workflows but does not prescribe a dedicated guest entity or exact identification fields.
+
+## 3. Proposed entities and fields
+
+### 3.1 User
+| Field | Suggested type | Constraints / purpose |
+|---|---|---|
+| id | String (CUID) | Primary key |
+| name | String | Required display name; confirm registration fields |
+| email | String | Required, unique; registered-user identity |
+| passwordHash | String | Required for account login; bcrypt hash only |
+| role | Enum: OWNER, EMPLOYEE, CUSTOMER | Primary account roles |
+| status | Enum: ACTIVE, INACTIVE | Account status |
+| createdAt | DateTime | Creation timestamp |
+| updatedAt | DateTime | Update timestamp |
+| deactivatedAt | DateTime? | Optional lifecycle timestamp |
+
+**Notes:** The PRD requires unique email, active/inactive accounts, and owner-managed employee accounts. It does not specify profile fields, owner bootstrap process, password reset, or whether a café has exactly one owner account.
+
+### 3.2 StationCategory
+| Field | Suggested type | Constraints / purpose |
+|---|---|---|
+| id | String (CUID) | Primary key |
+| name | String | Required category name |
+| description | String? | Optional explanatory text |
+| baseHourlyRate | Decimal(12,2) | Required valid base hourly rate |
+| isActive | Boolean | Supports deactivation without history loss |
+| createdAt / updatedAt | DateTime | Timestamps |
+
+Unique category-name constraint is a suggested safeguard; the PRD does not explicitly require category names to be unique.
+
+### 3.3 Station
+| Field | Suggested type | Constraints / purpose |
+|---|---|---|
+| id | String (CUID) | Primary key |
+| stationNumber | String | Required, unique identifier such as PC-01 |
+| categoryId | String | Required FK to StationCategory |
+| status | Enum: AVAILABLE, IN_USE, MAINTENANCE, INACTIVE | PRD-defined operational states |
+| hourlyRateOverride | Decimal(12,2)? | Optional station-specific pricing override |
+| createdAt / updatedAt | DateTime | Timestamps |
+| deactivatedAt | DateTime? | Optional lifecycle timestamp |
+
+Each station belongs to exactly one category. A category may have many stations.
+
+### 3.4 Reservation
+| Field | Suggested type | Constraints / purpose |
+|---|---|---|
+| id | String (CUID) | Primary key |
+| customerId | String? | FK to User for registered customer; nullable for guest workflow if chosen |
+| stationId | String | FK to Station |
+| startAt | DateTime | Required scheduled start |
+| endAt | DateTime | Required scheduled end; supports overlap check |
+| status | ReservationStatus | Exact values/transitions require policy decision |
+| guestName | String? | Candidate guest field; validate requirements |
+| guestContact | String? | Candidate guest field; validate requirements |
+| createdById | String? | Employee/owner who entered booking, FK to User |
+| createdAt / updatedAt | DateTime | Timestamps |
+| cancelledAt | DateTime? | Optional cancellation timestamp |
+
+**Important:** A reservation needs a time interval to detect overlap. The PRD says scheduled date/time but does not specify duration representation or minimum/maximum duration. Confirm that a start/end interval is the intended policy.
+
+Suggested overlap predicate for half-open intervals: existing.startAt < requested.endAt AND existing.endAt > requested.startAt, limited to the same station and the confirmed status set. Use a transaction/concurrency-safe strategy; a preflight UI check alone is not enough.
+
+### 3.5 GamingSession
+| Field | Suggested type | Constraints / purpose |
+|---|---|---|
+| id | String (CUID) | Primary key |
+| stationId | String | Required FK to Station |
+| customerId | String? | FK to User for registered customer |
+| reservationId | String? | Optional FK if session originated from a reservation |
+| startedById | String | Employee/owner user who starts session |
+| endedById | String? | Employee/owner user who ends session |
+| guestName | String? | Candidate guest details; confirm policy |
+| guestContact | String? | Candidate guest details; confirm policy |
+| startAt | DateTime | Required valid start time |
+| endAt | DateTime? | Null while active |
+| durationSeconds | Int? | Calculated on completion |
+| appliedHourlyRate | Decimal(12,2)? | Recommended snapshot of rate used |
+| totalCharge | Decimal(12,2)? | Calculated final charge |
+| status | SessionStatus | Suggested ACTIVE, COMPLETED; confirm if more states needed |
+| createdAt / updatedAt | DateTime | Timestamps |
+
+A database/service invariant must ensure no more than one active session per station. A maintenance or inactive station cannot start a new session. Persisting the applied rate and final charge is recommended for historical reproducibility.
+
+### 3.6 Payment
+| Field | Suggested type | Constraints / purpose |
+|---|---|---|
+| id | String (CUID) | Primary key |
+| sessionId | String? | FK to GamingSession where payment relates to a session |
+| reservationId | String? | Optional FK if payment relates to a reservation/service |
+| recordedById | String | Employee/owner who records payment |
+| amount | Decimal(12,2) | Required positive/valid amount |
+| method | String or PaymentMethod enum | Exact supported methods require café decision |
+| status | PaymentStatus | Examples: PENDING, PAID, REFUNDED where supported |
+| paidAt | DateTime? | Payment timestamp |
+| createdAt / updatedAt | DateTime | Timestamps |
+| reference | String? | Optional external/manual reference; confirm need |
+
+The PRD requires amount, method, date, and associated service/session. It does not define partial payments, multiple payment allocation, refunds, or advance payments. The optional association design must be tightened so every payment belongs to the intended billable record.
+
+## 4. Suggested enums
+
+```text
+UserRole:
+  OWNER
+  EMPLOYEE
+  CUSTOMER
+
+AccountStatus:
+  ACTIVE
+  INACTIVE
+
+StationStatus:
+  AVAILABLE
+  IN_USE
+  MAINTENANCE
+  INACTIVE
+
+SessionStatus (proposed):
+  ACTIVE
+  COMPLETED
+
+PaymentStatus (examples from PRD):
+  PENDING
+  PAID
+  REFUNDED
+
+ReservationStatus:
+  To be finalized with café policy.
+```
+
+Only StationStatus and the primary user roles/account active-inactive concept are explicit in the PRD. Session and reservation enum values above are proposals; PaymentStatus values are examples explicitly mentioned by the PRD.
+
+## 5. Constraints and indexes
+
+### Required uniqueness
+- `User.email` unique (BR-01).
+- `Station.stationNumber` unique (FR-10).
+
+### Required relationships
+- `Station.categoryId` references an existing category (BR-02).
+- Reservation references its station and, where registered, customer.
+- Session references its station and, where registered, customer.
+- Payment references the associated service/session and recording user.
+
+### Suggested indexes
+- Reservation `(stationId, startAt, endAt, status)` for availability/conflict queries.
+- Reservation `(customerId, startAt)` for customer booking history.
+- GamingSession `(stationId, status)` for active-session lookup.
+- GamingSession `(customerId, startAt)` for history.
+- Payment `(createdAt)` and association foreign keys for transaction review.
+- Station `(categoryId, status)` for operational lists.
+
+Indexes are implementation recommendations, not explicit PRD constraints.
+
+## 6. Data integrity rules
+
+| Rule | Enforcement approach |
+|---|---|
+| Unique registered email | Database unique constraint + validation |
+| Station belongs to category | Non-null FK |
+| Category base rate valid | Required decimal + positive-value validation/check |
+| Maintenance station cannot start session | Service validation and transactional update |
+| IN_USE station cannot start another session | Transaction + active-session uniqueness/invariant |
+| No overlapping confirmed reservation | Transaction/concurrency-safe conflict prevention |
+| Session must start before completion | Required start timestamp; completion validation |
+| Charge follows pricing policy | Centralized calculation service; store final charge |
+| Restricted operations protected | API authentication and authorization |
+| Deactivation preserves history | Soft deactivation/status, not destructive cascade |
+| Money uses decimal precision | PostgreSQL numeric / Prisma Decimal |
+| Station state consistent | Transactionally coordinate station and session changes |
+
+## 7. Prisma schema sketch
+
+The following is a conceptual Prisma-style starting point, not a complete drop-in schema. Confirm enum values, guest handling, and Prisma 7 project configuration before migration.
+
+```prisma
+enum UserRole {
+  OWNER
+  EMPLOYEE
+  CUSTOMER
+}
+
+enum AccountStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum StationStatus {
+  AVAILABLE
+  IN_USE
+  MAINTENANCE
+  INACTIVE
+}
+
+enum SessionStatus {
+  ACTIVE
+  COMPLETED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  REFUNDED
+}
+
+model User {
+  id           String        @id @default(cuid())
+  name         String
+  email        String        @unique
+  passwordHash String
+  role         UserRole
+  status       AccountStatus @default(ACTIVE)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  reservations Reservation[]
+  sessions     GamingSession[]
+}
+
+model StationCategory {
+  id             String    @id @default(cuid())
+  name           String
+  baseHourlyRate Decimal   @db.Decimal(12, 2)
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  stations       Station[]
+}
+
+model Station {
+  id                 String        @id @default(cuid())
+  stationNumber     String        @unique
+  categoryId        String
+  status            StationStatus @default(AVAILABLE)
+  hourlyRateOverride Decimal?     @db.Decimal(12, 2)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  category          StationCategory @relation(fields: [categoryId], references: [id])
+  reservations      Reservation[]
+  sessions          GamingSession[]
+
+  @@index([categoryId, status])
+}
+
+model Reservation {
+  id          String   @id @default(cuid())
+  customerId  String?
+  stationId   String
+  startAt     DateTime
+  endAt       DateTime
+  status      String   // Replace with finalized ReservationStatus enum
+  guestName   String?
+  guestContact String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  customer    User?    @relation(fields: [customerId], references: [id])
+  station     Station  @relation(fields: [stationId], references: [id])
+
+  @@index([stationId, startAt, endAt, status])
+  @@index([customerId, startAt])
+}
+
+model GamingSession {
+  id                String        @id @default(cuid())
+  stationId         String
+  customerId        String?
+  guestName         String?
+  guestContact      String?
+  startAt           DateTime
+  endAt             DateTime?
+  durationSeconds   Int?
+  appliedHourlyRate Decimal?      @db.Decimal(12, 2)
+  totalCharge       Decimal?      @db.Decimal(12, 2)
+  status            SessionStatus @default(ACTIVE)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  station           Station       @relation(fields: [stationId], references: [id])
+  customer          User?         @relation(fields: [customerId], references: [id])
+  payments          Payment[]
+
+  @@index([stationId, status])
+  @@index([customerId, startAt])
+}
+
+model Payment {
+  id           String        @id @default(cuid())
+  sessionId    String?
+  amount       Decimal       @db.Decimal(12, 2)
+  method       String        // Final supported methods require policy decision
+  status       PaymentStatus @default(PENDING)
+  paidAt       DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  session      GamingSession? @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId])
+  @@index([createdAt])
+}
+```
+
+### Sketch limitations requiring resolution
+- Add creator/employee relations and deletion behavior deliberately; the abbreviated sketch omits some audit relations.
+- Add ReservationStatus only after cancellation/confirmation lifecycle is agreed.
+- Decide how guest customers are represented consistently across reservations and sessions.
+- Decide whether a payment can relate to a reservation, session, or a separate invoice/service entity.
+- Define whether multiple/partial payments are allowed.
+- Add database-level concurrency protection for overlapping reservations and active sessions; ordinary Prisma model declarations alone do not express all required invariants.
+- Review Prisma 7 configuration and generated-client setup against the actual repository/tooling.
+
+## 8. Historical data and deletion policy
+
+BR-10 requires history preservation when users, stations, or categories are deactivated. Prefer inactive flags/status and timestamps. Avoid cascading deletes from users/stations/categories into reservation, session, or payment history. Define restricted deletion behavior for referenced records.
+
+## 9. Open schema decisions
+
+1. Exact required user registration/profile fields.
+2. Whether Owner is seeded or created through a setup process.
+3. Employee permission granularity.
+4. Reservation states and cancellation policy.
+5. Booking duration representation and limits.
+6. Guest identity fields and retention.
+7. Payment methods, refunds, advance/partial payments.
+8. Whether payments attach to sessions, reservations, or an invoice entity.
+9. Session billing rounding/minimum duration and rate snapshot timing.
+10. Audit fields required for operational changes.
+
+## 10. Schema acceptance checklist
+
+- [ ] CUID identifiers on major records.
+- [ ] Unique email and station number.
+- [ ] Every station has exactly one category.
+- [ ] Category base rate is required and valid.
+- [ ] Financial values use decimal precision.
+- [ ] Reservation conflict prevention is concurrency-safe.
+- [ ] A station cannot have multiple active sessions.
+- [ ] Maintenance/inactive stations cannot start sessions.
+- [ ] Session start precedes completion.
+- [ ] Station/session state changes are atomic and consistent.
+- [ ] Deactivation preserves historical records.
+- [ ] Foreign keys and required fields are tested.
