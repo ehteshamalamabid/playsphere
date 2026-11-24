@@ -1,12 +1,12 @@
 import { Router } from 'express';
-import { createUserController } from '../controllers/userController.js';
-import { authorize } from '../middleware/authorize.js';
-import { validateBody } from '../middleware/validateRequest.js';
+import { createUserController } from './user.controller.js';
+import { authorize } from '../../middleware/authorize.js';
+import { validateBody } from '../../middleware/validateRequest.js';
 import {
   validateAccountStatus,
   validateAccountUpdate,
   validateEmployeeCreation,
-} from '../middleware/authValidation.js';
+} from './user.validations.js';
 
 export function createUserRouter(userService, authenticate) {
   const router = Router();

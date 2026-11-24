@@ -1,0 +1,20 @@
+model User {
+  id            String        @id @default(cuid())
+  name          String
+  email         String        @unique
+  passwordHash  String
+  role          UserRole
+  status        AccountStatus @default(ACTIVE)
+  deactivatedAt DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  reservationsCreated Reservation[]    @relation("ReservationCreatedBy")
+  reservations        Reservation[]    @relation("ReservationCustomer")
+  sessionsStarted     GamingSession[]  @relation("SessionStartedBy")
+  sessionsEnded       GamingSession[]  @relation("SessionEndedBy")
+  sessions            GamingSession[]  @relation("SessionCustomer")
+  paymentsRecorded    Payment[]        @relation("PaymentRecordedBy")
+
+  @@index([role, status])
+}

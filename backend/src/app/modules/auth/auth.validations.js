@@ -1,4 +1,4 @@
-import { HttpError } from '../utils/httpError.js';
+import { HttpError } from '../../utils/httpError.js';
 
 function requireObject(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {

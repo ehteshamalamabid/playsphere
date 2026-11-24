@@ -1,0 +1,23 @@
+model Reservation {
+  id           String   @id @default(cuid())
+  customerId   String?
+  stationId    String
+  createdById  String?
+  startAt      DateTime
+  endAt        DateTime
+  status       String
+  guestName    String?
+  guestContact String?
+  cancelledAt  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  customer  User?           @relation("ReservationCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  station   Station         @relation(fields: [stationId], references: [id], onDelete: Restrict)
+  createdBy User?           @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  sessions  GamingSession[]
+
+  @@index([stationId, startAt, endAt, status])
+  @@index([customerId, startAt])
+  @@index([createdById])
+}

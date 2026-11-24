@@ -1,14 +1,14 @@
 import express from 'express';
 import cors from 'cors';
-import { env } from './config/env.js';
-import { prisma } from './config/prisma.js';
-import { createAuthenticate } from './middleware/authenticate.js';
-import { createAuthService } from './services/authService.js';
-import { createUserService } from './services/userService.js';
-import { createAuthRouter } from './routes/authRoutes.js';
-import healthRoutes from './routes/healthRoutes.js';
-import { createUserRouter } from './routes/userRoutes.js';
-import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { env } from './app/config/env.js';
+import { prisma } from './app/lib/prisma.js';
+import { createAuthenticate } from './app/middleware/authenticate.js';
+import { errorHandler, notFoundHandler } from './app/middleware/errorHandler.js';
+import { createAuthRouter } from './app/modules/auth/auth.route.js';
+import { createAuthService } from './app/modules/auth/auth.services.js';
+import { createUserRouter } from './app/modules/user/user.route.js';
+import { createUserService } from './app/modules/user/user.services.js';
+import healthRoutes from './app/routes/health.route.js';
 
 const app = express();
 

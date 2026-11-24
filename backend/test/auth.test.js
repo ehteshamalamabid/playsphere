@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import express from 'express';
 import { test } from 'node:test';
-import { createAuthenticate } from '../src/middleware/authenticate.js';
-import { errorHandler, notFoundHandler } from '../src/middleware/errorHandler.js';
-import { createAuthRouter } from '../src/routes/authRoutes.js';
-import { createUserRouter } from '../src/routes/userRoutes.js';
-import { createAuthService } from '../src/services/authService.js';
-import { createUserService } from '../src/services/userService.js';
-import { signAccessToken } from '../src/utils/jwt.js';
-import { verifyPassword } from '../src/utils/password.js';
+import { createAuthenticate } from '../src/app/middleware/authenticate.js';
+import { errorHandler, notFoundHandler } from '../src/app/middleware/errorHandler.js';
+import { createAuthRouter } from '../src/app/modules/auth/auth.route.js';
+import { createAuthService } from '../src/app/modules/auth/auth.services.js';
+import { createUserRouter } from '../src/app/modules/user/user.route.js';
+import { createUserService } from '../src/app/modules/user/user.services.js';
+import { signAccessToken } from '../src/app/utils/jwt.js';
+import { verifyPassword } from '../src/app/utils/password.js';
 
 function createMemoryPrisma() {
   const users = [];

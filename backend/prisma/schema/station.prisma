@@ -1,0 +1,16 @@
+model Station {
+  id                 String        @id @default(cuid())
+  stationNumber      String        @unique
+  categoryId         String
+  status             StationStatus @default(AVAILABLE)
+  hourlyRateOverride Decimal?      @db.Decimal(12, 2)
+  deactivatedAt      DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  category     StationCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  reservations Reservation[]
+  sessions     GamingSession[]
+
+  @@index([categoryId, status])
+}

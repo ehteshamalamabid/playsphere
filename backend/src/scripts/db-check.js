@@ -1,4 +1,4 @@
-import { prisma, disconnectPrisma } from '../config/prisma.js';
+import { prisma, disconnectPrisma } from '../app/lib/prisma.js';
 
 try {
   await prisma.$queryRawUnsafe('SELECT 1');

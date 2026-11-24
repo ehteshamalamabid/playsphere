@@ -1,0 +1,10 @@
+model StationCategory {
+  id             String   @id @default(cuid())
+  name           String
+  baseHourlyRate Decimal  @db.Decimal(12, 2)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  stations Station[]
+}

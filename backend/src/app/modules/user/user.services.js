@@ -1,6 +1,6 @@
-import { hashPassword, verifyPassword } from '../utils/password.js';
-import { toPublicUser } from './authService.js';
-import { HttpError } from '../utils/httpError.js';
+import { hashPassword, verifyPassword } from '../../utils/password.js';
+import { toPublicUser } from '../auth/auth.services.js';
+import { HttpError } from '../../utils/httpError.js';
 
 function isUniqueEmailError(error) {
   return error.code === 'P2002' && error.meta?.target?.includes('email');
