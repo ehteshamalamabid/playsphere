@@ -2,14 +2,16 @@ model GamingSession {
   id                String        @id @default(cuid())
   stationId         String
   customerId        String?
-  reservationId     String?
+  reservationId     String?       @unique
   startedById       String
   endedById         String?
   guestName         String?
   guestContact      String?
   startAt           DateTime
   endAt             DateTime?
+  estimatedEndAt    DateTime?
   durationSeconds   Int?
+  durationMinutes   Decimal?      @db.Decimal(12, 6)
   appliedHourlyRate Decimal?      @db.Decimal(12, 2)
   totalCharge       Decimal?      @db.Decimal(12, 2)
   status            SessionStatus @default(ACTIVE)
@@ -18,13 +20,12 @@ model GamingSession {
 
   station     Station      @relation(fields: [stationId], references: [id], onDelete: Restrict)
   customer    User?        @relation("SessionCustomer", fields: [customerId], references: [id], onDelete: SetNull)
-  reservation Reservation? @relation(fields: [reservationId], references: [id], onDelete: SetNull)
+  reservation Reservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
   startedBy   User         @relation("SessionStartedBy", fields: [startedById], references: [id], onDelete: Restrict)
   endedBy     User?        @relation("SessionEndedBy", fields: [endedById], references: [id], onDelete: SetNull)
   payments    Payment[]
 
   @@index([stationId, status])
   @@index([customerId, startAt])
-  @@index([reservationId])
   @@index([startedById])
 }

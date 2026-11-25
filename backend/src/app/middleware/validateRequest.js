@@ -8,3 +8,14 @@ export function validateBody(validator) {
     }
   };
 }
+
+export function validateQuery(validator) {
+  return (req, res, next) => {
+    try {
+      req.validatedQuery = validator(req.query);
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+}
