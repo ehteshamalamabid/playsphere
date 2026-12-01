@@ -16,6 +16,8 @@ import { createReservationRouter } from './app/modules/reservation/reservation.r
 import { createReservationService } from './app/modules/reservation/reservation.services.js';
 import { createGamingSessionRouter } from './app/modules/gamingSession/gamingSession.route.js';
 import { createGamingSessionService } from './app/modules/gamingSession/gamingSession.services.js';
+import { createPaymentRouter } from './app/modules/payment/payment.route.js';
+import { createPaymentService } from './app/modules/payment/payment.services.js';
 import healthRoutes from './app/routes/health.route.js';
 
 const app = express();
@@ -29,6 +31,7 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 const authenticate = createAuthenticate(prisma);
+const paymentService = createPaymentService(prisma);
 
 app.use(healthRoutes);
 app.use('/api/auth', createAuthRouter(createAuthService(prisma)));
@@ -40,11 +43,15 @@ app.use(
 app.use('/api/stations', createStationRouter(createStationService(prisma), authenticate));
 app.use(
   '/api/reservations',
-  createReservationRouter(createReservationService(prisma), authenticate),
+  createReservationRouter(createReservationService(prisma, paymentService), authenticate),
 );
 app.use(
   '/api/sessions',
-  createGamingSessionRouter(createGamingSessionService(prisma), authenticate),
+  createGamingSessionRouter(createGamingSessionService(prisma, paymentService), authenticate),
+);
+app.use(
+  '/api/payments',
+  createPaymentRouter(createPaymentService(prisma), authenticate),
 );
 
 app.use(notFoundHandler);

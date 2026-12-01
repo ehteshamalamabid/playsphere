@@ -7,7 +7,7 @@
 **Target market:** Gaming cafés in Bangladesh  
 **Status:** Product scope and requirements baseline
 
-> This Markdown document organizes the requirements in the supplied PRD PDF. Where the source explicitly leaves a policy undecided, that uncertainty is retained rather than silently resolved.
+> This Markdown document organizes the supplied PRD PDF. Where the source leaves a policy undecided, that uncertainty is retained unless a later approved project decision supersedes it. The approved Phase 7 payment rules below supersede any payment-related omissions in the source.
 
 ## 1. Product overview
 
@@ -137,6 +137,16 @@ The phrase “as permitted” means employee permissions must be configurable or
 | FR-28 | Payment History | Maintain payment records for future reference. |
 | FR-29 | Payment Status | Distinguish applicable states such as pending, paid, and refunded, where supported by the final workflow. |
 | FR-30 | Transaction Review | Owner can review payment and transaction records. |
+
+Phase 7 additionally requires:
+- `CASH`, `BKASH`, `NAGAD`, `CARD`, and `BANK_TRANSFER` manual payment methods.
+- A 10-minute online reservation hold and 30% advance based on the reservation's locked estimated cost.
+- Staff verification of online transaction references; hold expiration is enforced independently of frontend timers.
+- Multiple verified allocations, advance/final/walk-in payment records, refund records, and immutable audit history.
+- Customer cancellation and no-show advance forfeiture; cafe-initiated cancellation refunds the advance.
+- Payment statuses are calculated from verified allocations and processed refunds; individual verification state is separate.
+- OWNER/EMPLOYEE can record and verify payments and approve refunds. Customers can see only their own records and submit proof for their own holds. Guest financial records are staff-only.
+- Late payments remain preserved for manual refund or, only with customer consent, application to a new reservation. Payments are never silently transferred.
 
 ### 5.6 Dashboard and reporting
 
@@ -294,17 +304,27 @@ The last two items may be considered in future versions.
 - Initial application serves one café.
 - Internet access is available.
 
-### 13.3 Items requiring validation
-The PRD does not settle these policies:
-- Reservation cancellation policy.
-- Advance-payment requirements.
-- Minimum/maximum booking duration.
-- Session billing and rounding rules.
-- Station-specific pricing conditions.
-- Supported payment methods.
-- Guest-customer identification requirements.
+### 13.3 Policy and implementation status
 
-These must be confirmed with the café before their behavior is finalized.
+The source PRD predates later approved project decisions. Phase 5, Phase 6, and
+Phase 7 decisions supersede its omissions:
+
+- **Approved Phase 7 policies:** supported methods are CASH, BKASH, NAGAD, CARD,
+  and BANK_TRANSFER; online reservation holds last ten minutes; the advance is
+  30% of the reservation's locked estimate; staff manually verify online
+  references; multiple payments, allocations, refunds, cancellation/no-show
+  forfeiture, and café-initiated cancellation refunds follow the rules in §5.5.
+- **Implemented in backend source:** the payment, hold, allocation, refund,
+  ownership, and audit workflows are present.
+- **Awaiting database integration verification:** the additive Phase 7 Prisma
+  migration has not been applied. PostgreSQL payment workflows and concurrency
+  behavior must not be described as verified until the migration is approved
+  and the integration tests execute successfully.
+- **Future work:** notification delivery and actual payment-gateway integration
+  are not part of Phase 7. No external gateway is integrated.
+
+Other product decisions not covered by these approvals must be tracked
+separately; the payment methods and advance-payment rules are not undecided.
 
 ## 14. Development and delivery phases
 1. Requirements analysis and database design.

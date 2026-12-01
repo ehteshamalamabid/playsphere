@@ -4,13 +4,15 @@ import { once } from 'node:events';
 import express from 'express';
 import { Prisma } from '@prisma/client';
 import { test } from 'node:test';
-import { prisma, disconnectPrisma } from '../src/app/lib/prisma.js';
+import { prisma, disconnectPrisma } from './support/testDatabase.js';
 import { createAuthenticate } from '../src/app/middleware/authenticate.js';
 import { errorHandler, notFoundHandler } from '../src/app/middleware/errorHandler.js';
 import { createGamingSessionRouter } from '../src/app/modules/gamingSession/gamingSession.route.js';
 import { createGamingSessionService } from '../src/app/modules/gamingSession/gamingSession.services.js';
 import { createReservationRouter } from '../src/app/modules/reservation/reservation.route.js';
 import { createReservationService } from '../src/app/modules/reservation/reservation.services.js';
+import { createPaymentService } from '../src/app/modules/payment/payment.services.js';
+import { createPaymentRouter } from '../src/app/modules/payment/payment.route.js';
 import { signAccessToken } from '../src/app/utils/jwt.js';
 
 function futureDate(minutes) {
@@ -87,6 +89,7 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
     stations: [],
     reservations: [],
     sessions: [],
+    payments: [],
   };
   let server;
 
@@ -138,19 +141,27 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
     const estimateStation = await createStation();
     const concurrentStation = await createStation();
     const reservationRaceStation = await createStation();
+    const cancelConflictStation = await createStation();
+    const cancelRaceStation = await createStation();
+    const refundRaceStation = await createStation();
     const maintenanceStation = await createStation({ status: 'MAINTENANCE' });
     const inactiveStation = await createStation({ status: 'INACTIVE' });
 
     const app = express();
     app.use(express.json());
     const authenticate = createAuthenticate(prisma);
+    const paymentService = createPaymentService(prisma);
     app.use(
       '/api/sessions',
-      createGamingSessionRouter(createGamingSessionService(prisma), authenticate),
+      createGamingSessionRouter(createGamingSessionService(prisma, paymentService), authenticate),
     );
     app.use(
       '/api/reservations',
-      createReservationRouter(createReservationService(prisma), authenticate),
+      createReservationRouter(createReservationService(prisma, paymentService), authenticate),
+    );
+    app.use(
+      '/api/payments',
+      createPaymentRouter(paymentService, authenticate),
     );
     app.use(notFoundHandler);
     app.use(errorHandler);
@@ -463,6 +474,279 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
       );
     assert.equal(protectedReservationDelete?.code, 'P2003');
 
+      const normalNoShowStation = await createStation();
+      const normalNoShowReservation = await prisma.reservation.create({
+        data: {
+          stationId: normalNoShowStation.id,
+          customerId: customerOne.id,
+          createdById: employee.id,
+          startAt: new Date(Date.now() - 10 * 60 * 1000),
+          endAt: new Date(Date.now() - 5 * 60 * 1000),
+          hourlyRateSnapshot: '120.00',
+          estimatedCost: '10.00',
+          status: 'CONFIRMED',
+        },
+      });
+      fixture.reservations.push(normalNoShowReservation.id);
+      const normalNoShow = await request(
+        baseUrl,
+        `/api/reservations/${normalNoShowReservation.id}/no-show`,
+        { method: 'POST', token: employeeToken },
+      );
+      assert.equal(normalNoShow.status, 200);
+      assert.equal(normalNoShow.body.data.reservation.status, 'NO_SHOW');
+
+      const noShowConflictStation = await createStation();
+      const noShowConflictReservation = await prisma.reservation.create({
+        data: {
+          stationId: noShowConflictStation.id,
+          customerId: customerTwo.id,
+          createdById: employee.id,
+          startAt: new Date(Date.now() - 60 * 1000),
+          endAt: new Date(Date.now() + 30 * 60 * 1000),
+          hourlyRateSnapshot: '120.00',
+          estimatedCost: '60.00',
+          status: 'CONFIRMED',
+        },
+      });
+      fixture.reservations.push(noShowConflictReservation.id);
+      const activeLinkedStart = await request(baseUrl, '/api/sessions', {
+        method: 'POST',
+        token: employeeToken,
+        body: {
+          stationId: noShowConflictStation.id,
+          reservationId: noShowConflictReservation.id,
+          estimatedEndAt: futureDate(60).toISOString(),
+        },
+      });
+      assert.equal(activeLinkedStart.status, 201);
+      const activeLinkedSessionId = activeLinkedStart.body.data.session.id;
+      fixture.sessions.push(activeLinkedSessionId);
+      const reservationBeforeNoShow = await prisma.reservation.findUnique({
+        where: { id: noShowConflictReservation.id },
+        select: { status: true },
+      });
+      const sessionBeforeNoShow = await prisma.gamingSession.findUnique({
+        where: { id: activeLinkedSessionId },
+        select: { status: true },
+      });
+      const paymentsBeforeNoShow = await prisma.payment.findMany({
+        where: { sessionId: activeLinkedSessionId },
+        select: { id: true, amount: true, method: true, status: true },
+      });
+      const rejectedNoShow = await request(
+        baseUrl,
+        `/api/reservations/${noShowConflictReservation.id}/no-show`,
+        { method: 'POST', token: employeeToken },
+      );
+      assert.equal(rejectedNoShow.status, 409);
+      assert.deepEqual(
+        await prisma.reservation.findUnique({
+          where: { id: noShowConflictReservation.id },
+          select: { status: true },
+        }),
+        reservationBeforeNoShow,
+      );
+      assert.deepEqual(
+        await prisma.gamingSession.findUnique({
+          where: { id: activeLinkedSessionId },
+          select: { status: true },
+        }),
+        sessionBeforeNoShow,
+      );
+      assert.deepEqual(
+        await prisma.payment.findMany({
+          where: { sessionId: activeLinkedSessionId },
+          select: { id: true, amount: true, method: true, status: true },
+        }),
+        paymentsBeforeNoShow,
+      );
+      const completedAfterRejectedNoShow = await request(
+        baseUrl,
+        `/api/sessions/${activeLinkedSessionId}/complete`,
+        { method: 'POST', token: employeeToken },
+      );
+      assert.equal(completedAfterRejectedNoShow.status, 200);
+      assert.equal(completedAfterRejectedNoShow.body.data.session.status, 'COMPLETED');
+      assert.equal(
+        (await prisma.reservation.findUnique({
+          where: { id: noShowConflictReservation.id },
+        })).status,
+        'COMPLETED',
+      );
+
+      async function createActiveLinkedSession(station, customer) {
+        const scheduled = futureSlot(15);
+        const reservation = await prisma.reservation.create({
+          data: {
+            stationId: station.id,
+            customerId: customer.id,
+            createdById: employee.id,
+            startAt: scheduled.startAt,
+            endAt: scheduled.endAt,
+            hourlyRateSnapshot: '120.00',
+            estimatedCost: '60.00',
+            status: 'CONFIRMED',
+          },
+        });
+        fixture.reservations.push(reservation.id);
+        const started = await request(baseUrl, '/api/sessions', {
+          method: 'POST',
+          token: employeeToken,
+          body: {
+            stationId: station.id,
+            reservationId: reservation.id,
+            estimatedEndAt: futureDate(60).toISOString(),
+          },
+        });
+        assert.equal(started.status, 201);
+        const session = started.body.data.session;
+        fixture.sessions.push(session.id);
+        return { reservation, session };
+      }
+
+      async function createVerifiedAdvance(reservationId, amount = '15.00') {
+        const payment = await prisma.payment.create({
+          data: {
+            reservationId,
+            recordedById: employee.id,
+            verifiedById: employee.id,
+            amount,
+            method: 'BKASH',
+            kind: 'ADVANCE',
+            status: 'PAID',
+            verificationStatus: 'VERIFIED',
+            paidAt: new Date(),
+            verifiedAt: new Date(),
+          },
+        });
+        fixture.payments.push(payment.id);
+        return payment;
+      }
+
+      const cancelConflict = await createActiveLinkedSession(
+        cancelConflictStation,
+        customerOne,
+      );
+      const cancelConflictPayment = await createVerifiedAdvance(
+        cancelConflict.reservation.id,
+      );
+      const cancelConflictResponse = await request(
+        baseUrl,
+        `/api/reservations/${cancelConflict.reservation.id}/cancel`,
+        { method: 'POST', token: employeeToken },
+      );
+      assert.equal(cancelConflictResponse.status, 409);
+      assert.equal(
+        (await prisma.reservation.findUnique({
+          where: { id: cancelConflict.reservation.id },
+        })).status,
+        'CONFIRMED',
+      );
+      assert.equal(
+        (await prisma.gamingSession.findUnique({
+          where: { id: cancelConflict.session.id },
+        })).status,
+        'ACTIVE',
+      );
+      assert.equal(
+        await prisma.paymentRefund.count({
+          where: { paymentId: cancelConflictPayment.id },
+        }),
+        0,
+      );
+      assert.equal(
+        (await prisma.payment.findUnique({
+          where: { id: cancelConflictPayment.id },
+        })).status,
+        'PAID',
+      );
+      const cancelConflictCompletion = await request(
+        baseUrl,
+        `/api/sessions/${cancelConflict.session.id}/complete`,
+        { method: 'POST', token: employeeToken },
+      );
+      assert.equal(cancelConflictCompletion.status, 200);
+      assert.equal(cancelConflictCompletion.body.data.session.status, 'COMPLETED');
+
+      const cancelRace = await createActiveLinkedSession(cancelRaceStation, customerTwo);
+      const cancelRacePayment = await createVerifiedAdvance(cancelRace.reservation.id);
+      const [racedCancel, racedCompletion] = await Promise.all([
+        request(
+          baseUrl,
+          `/api/reservations/${cancelRace.reservation.id}/cancel`,
+          { method: 'POST', token: employeeToken },
+        ),
+        request(
+          baseUrl,
+          `/api/sessions/${cancelRace.session.id}/complete`,
+          { method: 'POST', token: employeeToken },
+        ),
+      ]);
+      assert.equal(racedCancel.status, 409);
+      assert.equal(racedCompletion.status, 200);
+      assert.equal(
+        (await prisma.reservation.findUnique({
+          where: { id: cancelRace.reservation.id },
+        })).status,
+        'COMPLETED',
+      );
+      assert.equal(
+        (await prisma.gamingSession.findUnique({
+          where: { id: cancelRace.session.id },
+        })).status,
+        'COMPLETED',
+      );
+      assert.equal(
+        await prisma.paymentRefund.count({ where: { paymentId: cancelRacePayment.id } }),
+        0,
+      );
+
+      const refundRace = await createActiveLinkedSession(refundRaceStation, customerOne);
+      const refundRacePayment = await createVerifiedAdvance(refundRace.reservation.id);
+      await prisma.paymentAllocation.create({
+        data: {
+          paymentId: refundRacePayment.id,
+          reservationId: refundRace.reservation.id,
+          amount: '15.00',
+        },
+      });
+      const [refundRaceCompletion, refundRaceRefund] = await Promise.all([
+        request(
+          baseUrl,
+          `/api/sessions/${refundRace.session.id}/complete`,
+          { method: 'POST', token: employeeToken },
+        ),
+        request(
+          baseUrl,
+          `/api/payments/${refundRacePayment.id}/refund`,
+          {
+            method: 'POST',
+            token: employeeToken,
+            body: {
+              amount: '7.50',
+              method: 'BKASH',
+              reason: 'Concurrent completion lock-order regression',
+              requestKey: `session-completion-refund-${randomUUID()}`,
+            },
+          },
+        ),
+      ]);
+      assert.equal(refundRaceCompletion.status, 200);
+      assert.equal(refundRaceRefund.status, 201);
+      assert.equal(
+        (await prisma.gamingSession.findUnique({
+          where: { id: refundRace.session.id },
+        })).status,
+        'COMPLETED',
+      );
+      assert.equal(
+        (await prisma.paymentRefund.findMany({
+          where: { paymentId: refundRacePayment.id },
+        })).length,
+        1,
+      );
+
     const estimateSessionStart = await request(baseUrl, '/api/sessions', {
       method: 'POST',
       token: employeeToken,
@@ -607,6 +891,31 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
     if (server?.listening) {
       server.close();
       await once(server, 'close');
+    }
+    if (fixture.payments.length) {
+      const refundRows = await prisma.paymentRefund.findMany({
+        where: { paymentId: { in: fixture.payments } },
+        select: { id: true },
+      });
+      await prisma.paymentAction.deleteMany({
+        where: {
+          OR: [
+            { paymentId: { in: fixture.payments } },
+            ...(refundRows.length
+              ? [{ refundId: { in: refundRows.map(({ id }) => id) } }]
+              : []),
+          ],
+        },
+      });
+      await prisma.paymentRefund.deleteMany({
+        where: { paymentId: { in: fixture.payments } },
+      });
+      await prisma.paymentAllocation.deleteMany({
+        where: { paymentId: { in: fixture.payments } },
+      });
+      await prisma.payment.deleteMany({
+        where: { id: { in: fixture.payments } },
+      });
     }
     if (fixture.sessions.length) {
       await prisma.gamingSession.deleteMany({

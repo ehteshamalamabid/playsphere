@@ -132,12 +132,12 @@ Availability must be rechecked on the server at submission time; a previously di
 Billing presentation must follow the café's validated duration/rounding policy. Do not invent a rounding rule in the interface.
 
 ### 3.7 Payment workflow
-- Associate payment with relevant service/session.
-- Enter amount, payment method, and transaction date/time.
-- Display applicable payment state (e.g. pending, paid, refunded where supported).
-- Show confirmation and retain transaction history.
-
-Payment methods and partial/advance/refund behavior must follow decisions from the café.
+- Support CASH, BKASH, NAGAD, CARD, and BANK_TRANSFER without a gateway integration.
+- For online reservations, show the locked estimated cost, 30% advance, payment instructions, and ten-minute hold countdown; explain that only staff verification confirms the reservation.
+- Let customers submit their transaction reference for their own active hold and view only their own payment history.
+- Provide OWNER/EMPLOYEE workflows to verify/reject references, record completed-session payments, inspect pending/late payments, and approve/record refunds.
+- Display the backend-calculated PENDING, PARTIALLY_PAID, PAID, REFUNDED, or PARTIALLY_REFUNDED status and preserve payment/refund history.
+- Explain customer cancellation/no-show advance forfeiture and café-initiated cancellation refunds. Late payments require manual handling and explicit customer consent before application to another reservation.
 
 ### 3.8 History and reports
 - Customer: own booking history and own payment records where available.

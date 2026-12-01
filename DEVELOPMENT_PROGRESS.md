@@ -17,9 +17,7 @@ Completed:
 - Applied the migration to the PostgreSQL database.
 - Added `npm run db:check` for a safe database verification.
 
-### Remaining decisions — do not assume
-- Supported payment methods, partial payments, refunds, and advance payments.
-- Whether payments may relate to reservations or require a separate invoice entity.
+### Remaining decisions — outside the approved Phase 7 payment policy
 - Exact user registration fields and owner bootstrap process.
 - Employee permission granularity.
 
@@ -257,7 +255,7 @@ Automated tests:
 
 Remaining issues:
 - Six decimal places represent minute duration from millisecond timestamps; monetary calculations use exact elapsed milliseconds and round only the final amount.
-- Payment methods, refunds, and partial/advance payments remain outside Phase 6 for Phase 7.
+- Payments are specified and implemented separately in Phase 7 below.
 - The PostgreSQL driver emitted a non-fatal `client.query()` concurrency deprecation warning during integration tests; all tests passed.
 
 ### Phase 6 pricing audit follow-up — reservation price locks
@@ -288,4 +286,65 @@ Validation:
 - `node --test` after migration — 14 passed, 0 failed, 0 skipped. Phase 5 and Phase 6 PostgreSQL integration/concurrency tests executed, including reservation pricing and linked-session rate inheritance.
 - JavaScript syntax checks and `git diff --check` — passed.
 - Tests emitted the existing non-fatal `node-postgres` concurrent `client.query()` deprecation warning; all tests passed.
-- No Phase 7 work was started.
+### Phase 7 — Payment Management
+
+Status: Implemented and verified by PostgreSQL integration tests on the isolated `playsphere_phase7_test` database. The additive migration remains pending on the Playsphereai development database.
+
+Implemented in source:
+- Temporary reservation holds are a separate lifecycle, use the stored reservation-rate estimate for the 30% advance, and expire at `createdAt + 10 minutes`.
+- Customers submit online references; staff verification locks the hold/payment, allocates the advance, and only then creates a confirmed reservation. Late payments remain preserved; another reservation requires recorded customer consent.
+- Staff manual payments are restricted to completed sessions. Allocation, refund, cancellation, no-show forfeiture, aggregate-status calculation, ownership checks, and audit records are implemented.
+- Customer reservation creation now follows the hold/payment workflow; staff-operated reservation creation remains available.
+- Migration `20261130184215_add_phase7_payments` is applied on `playsphere_phase7_test` and remains unapplied on the development database.
+
+Earlier validation against the development database, before the separate test database was prepared:
+- `npx prisma validate`, `npx prisma generate`, JavaScript syntax checks, and `git diff --check` passed.
+- `npm test`: 21 passed, 0 failed, 1 explicitly skipped, 0 cancelled. The gaming-session PostgreSQL regression/concurrency test passed. The reservation/payment integration test is skipped with the reason that Phase 7 columns are pending; its source now covers the hold, exact expiry length, reference submission, and verified-confirmation path but has not executed.
+- Read-only preflight: 0 payments, 0 reservations, 0 gaming sessions, 0 duplicate method/reference groups, 0 legacy payments without a session target, and 0 unsupported payment methods. The four Phase 1–6 migrations are applied; Phase 7 is pending.
+
+Pre-rollout gate:
+- The development database has not been migrated or modified as part of this verification. Applying the migration there remains a separate operational decision.
+- Passing isolated test-database integration tests does not establish production rollout readiness.
+
+### Phase 7 remediation follow-up — 2026-11-30
+
+Implemented source/test/documentation fixes identified by the read-only approval audit:
+- Reservation integration cleanup now deletes payment actions, refunds, allocations, payments, sessions, holds, and reservations in foreign-key-safe order; dependent financial records are removed before their targets, and holds are removed before reservations.
+- Customer-submitted hold payment references reject `CASH` with HTTP 400 in both request validation and the service. CASH remains an accepted method for staff-recorded manual payments.
+- `markNoShow` now checks for an active linked gaming session after acquiring the shared Station lock and rejects the transition with HTTP 409 before changing the reservation or payment history.
+- Integration test sources now cover the active-session/no-show conflict and successful session completion after rejection. The Phase 7 reservation/payment integration test source now includes concurrent/duplicate verification, rejected proof, duplicate references, exact hold duration and expiration, late-payment consent/application, customer and guest privacy, cancellation/no-show forfeiture, café cancellation refund, staff CASH recording, multiple payments, balance/status calculations, overpayment/refund limits, idempotent and concurrent refunds, concurrent hold creation, and cleanup.
+- PRD §13.3, Plan §9, and Schema §10 now distinguish approved policies, implemented source, pending database integration verification, and future gateway/notification work. Stale payment-policy decisions in the Schema sketch were also corrected.
+
+Validation from `backend/` at that point in the remediation:
+- `npx prisma validate` — passed, exit 0.
+- `npx prisma generate` — passed with Prisma 7.10.1, exit 0.
+- `npx prisma migrate status` — Phase 7 migration remains pending, exit 1 as expected; no migration was applied.
+- `npm test` — 22 passed, 0 failed, 1 explicitly skipped, 0 cancelled, exit 0. The gaming-session PostgreSQL integration test passed, including the no-show/session-completion regression. The reservation/payment PostgreSQL integration test remains skipped because the Phase 7 columns are not present; its new payment workflows have not executed against PostgreSQL.
+- `git diff --check` — passed, exit 0; only existing LF/CRLF warnings were printed.
+- Read-only post-test counts: 0 Payment, 0 Reservation, and 0 GamingSession rows; the gaming-session integration fixtures were cleaned up.
+
+Verification gate at that point:
+- Staff CASH recording, cleanup against the new foreign keys, and the payment/refund/hold PostgreSQL scenarios were implemented in test source but had not yet run because the test database was not yet migrated. The Phase 7 migration remained unapplied on the development database.
+
+### Phase 7 controlled-test hardening — latest verification
+
+Implemented:
+- Added an explicit `TEST_DATABASE_URL` configuration. PostgreSQL integration tests import a shared guard that rejects missing or non-test database names, sets `DATABASE_URL` from the test-only URL before importing Prisma, and verifies `current_database() = 'playsphere_phase7_test'` before any fixture setup or cleanup.
+- `npm test` now runs only `*.test.js` test files through a guarded runner. Direct execution of either PostgreSQL integration test also imports the database guard and cannot fall back to `DATABASE_URL`.
+- Added `.env.test.example` as a safe template; no secret-bearing `.env.test` was created. The existing development `.env` was not changed.
+- Reservation cancellation now locks Station then Reservation and rejects with HTTP 409 while a linked GamingSession is active. Session start, estimate updates, and completion use Station → Reservation → Session locking; payment target operations use Station → Reservation → Session → Payment. Hold-only payment work uses Hold → Payment, with multi-hold expiration locks sorted deterministically.
+- PostgreSQL deadlock (`40P01`), serialization (`40001`), and Prisma transaction-conflict (`P2034`) errors are mapped to a retryable HTTP 409 without exposing SQL details.
+- Added PostgreSQL regression coverage for cancellation rejection with an active session, successful completion after rejection, racing cancellation against completion, racing a refund against session completion, and reusing an expired hold's exact time slot.
+
+Verification:
+- `npx prisma validate` — passed, exit 0.
+- `npx prisma generate` — passed with Prisma 7.10.1, exit 0.
+- Database-independent tests — 23 passed, 0 failed, 0 skipped, exit 0.
+- `npm test` — 25 passed, 0 failed, 0 skipped, 0 cancelled, exit 0, with both PostgreSQL integration tests executing against the guarded `playsphere_phase7_test` database.
+- Read-only post-test verification confirmed all five migrations, including Phase 7, are applied on `playsphere_phase7_test`; Payment, Reservation, GamingSession, ReservationHold, PaymentRefund, and PaymentAction fixture counts were all zero after cleanup.
+- The database guard was also verified to reject a missing `TEST_DATABASE_URL` before Prisma import or fixture access. `git diff --check` is recorded after the final verification pass.
+- The existing PostgreSQL driver concurrent-query deprecation warning remains non-fatal. The auth test also logs its expected invalid-JWT configuration error while passing its assertion.
+
+Database status:
+- Development database `Playsphereai`: Phase 7 migration remains pending; no migration, reset, or database write was performed there.
+- Test database `playsphere_phase7_test`: Phase 7 migration was already applied before this task; test runs created and cleaned up isolated fixtures only.

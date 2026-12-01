@@ -11,6 +11,7 @@ model Station {
   category     StationCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   reservations Reservation[]
   sessions     GamingSession[]
+  holds        ReservationHold[]
 
   @@index([categoryId, status])
 }

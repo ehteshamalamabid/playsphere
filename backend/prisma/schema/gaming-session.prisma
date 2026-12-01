@@ -24,6 +24,8 @@ model GamingSession {
   startedBy   User         @relation("SessionStartedBy", fields: [startedById], references: [id], onDelete: Restrict)
   endedBy     User?        @relation("SessionEndedBy", fields: [endedById], references: [id], onDelete: SetNull)
   payments    Payment[]
+  paymentAllocations PaymentAllocation[]
+  paymentActions PaymentAction[]
 
   @@index([stationId, status])
   @@index([customerId, startAt])

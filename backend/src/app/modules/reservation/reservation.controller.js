@@ -33,5 +33,13 @@ export function createReservationController(reservationService) {
       );
       res.status(200).json({ status: 'success', data: { reservation } });
     },
+
+    markNoShow: async (req, res) => {
+      const reservation = await reservationService.markNoShow(
+        req.user,
+        req.params.id,
+      );
+      res.status(200).json({ status: 'success', data: { reservation } });
+    },
   };
 }

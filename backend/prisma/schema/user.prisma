@@ -15,6 +15,11 @@ model User {
   sessionsEnded       GamingSession[]  @relation("SessionEndedBy")
   sessions            GamingSession[]  @relation("SessionCustomer")
   paymentsRecorded    Payment[]        @relation("PaymentRecordedBy")
+  paymentsVerified    Payment[]        @relation("PaymentVerifiedBy")
+  reservationHoldsCreated ReservationHold[] @relation("ReservationHoldCreatedBy")
+  reservationHolds       ReservationHold[] @relation("ReservationHoldCustomer")
+  refundsApproved        PaymentRefund[] @relation("PaymentRefundApprovedBy")
+  paymentActions         PaymentAction[] @relation("PaymentActionActor")
 
   @@index([role, status])
 }

@@ -120,17 +120,16 @@ A database/service invariant must ensure no more than one active session per sta
 | Field | Suggested type | Constraints / purpose |
 |---|---|---|
 | id | String (CUID) | Primary key |
-| sessionId | String? | FK to GamingSession where payment relates to a session |
-| reservationId | String? | Optional FK if payment relates to a reservation/service |
-| recordedById | String | Employee/owner who records payment |
-| amount | Decimal(12,2) | Required positive/valid amount |
-| method | String or PaymentMethod enum | Exact supported methods require café decision |
-| status | PaymentStatus | Examples: PENDING, PAID, REFUNDED where supported |
-| paidAt | DateTime? | Payment timestamp |
-| createdAt / updatedAt | DateTime | Timestamps |
-| reference | String? | Optional external/manual reference; confirm need |
+| reservationId / sessionId / holdId | String? | Payment is associated with a reservation, gaming session, or temporary hold; database check requires a valid target |
+| recordedById / verifiedById | String / String? | Preserves recorder and verifier identities |
+| amount | Decimal(12,2) | Positive BDT amount |
+| method | String | Approved methods: `CASH`, `BKASH`, `NAGAD`, `CARD`, or `BANK_TRANSFER`; online hold proof excludes CASH |
+| kind | PaymentKind | Advance, final, walk-in, or adjustment |
+| status / verificationStatus | Enum | Individual payment lifecycle and staff-verification state are distinct |
+| paidAt / verifiedAt | DateTime? | Payment and verification timestamps |
+| reference | String? | Provider transaction reference |
 
-The PRD requires amount, method, date, and associated service/session. It does not define partial payments, multiple payment allocation, refunds, or advance payments. The optional association design must be tightened so every payment belongs to the intended billable record.
+`PaymentAllocation` records one positive allocation to exactly one reservation or session. `PaymentRefund` records a positive, separately approved/processed amount and refund method/reference. Payment and refund records are retained; reference uniqueness is scoped to method. The approved Phase 7 policy defines multiple payments, advances, refunds, and allocations.
 
 ## 4. Suggested enums
 
@@ -154,10 +153,18 @@ SessionStatus (proposed):
   ACTIVE
   COMPLETED
 
-PaymentStatus (examples from PRD):
+PaymentStatus (approved aggregate values):
   PENDING
+  PARTIALLY_PAID
   PAID
+  PARTIALLY_REFUNDED
   REFUNDED
+
+PaymentVerificationStatus:
+  PENDING
+  VERIFIED
+  REJECTED
+  LATE_MANUAL_HANDLING
 
 ReservationStatus:
   To be finalized with café policy.
@@ -325,7 +332,7 @@ model Payment {
   id           String        @id @default(cuid())
   sessionId    String?
   amount       Decimal       @db.Decimal(12, 2)
-  method       String        // Final supported methods require policy decision
+  method       String        // Approved methods: CASH, BKASH, NAGAD, CARD, BANK_TRANSFER
   status       PaymentStatus @default(PENDING)
   paidAt       DateTime?
   createdAt    DateTime      @default(now())
@@ -338,31 +345,49 @@ model Payment {
 }
 ```
 
-### Sketch limitations requiring resolution
+### Sketch limitations and approved Phase 7 decisions
 - Add creator/employee relations and deletion behavior deliberately; the abbreviated sketch omits some audit relations.
-- Add ReservationStatus only after cancellation/confirmation lifecycle is agreed.
-- Decide how guest customers are represented consistently across reservations and sessions.
-- Decide whether a payment can relate to a reservation, session, or a separate invoice/service entity.
-- Define whether multiple/partial payments are allowed.
-- Add database-level concurrency protection for overlapping reservations and active sessions; ordinary Prisma model declarations alone do not express all required invariants.
+- Reservation statuses remain `CONFIRMED`, `CANCELLED`, `COMPLETED`, and `NO_SHOW`; temporary payment holds are a separate lifecycle.
+- Guest identity is stored on employee-operated reservation/session workflows; the Phase 7 hold retains the same guest details.
+- Payments relate to a reservation, session, or temporary hold; allocations target exactly one reservation or session. Multiple and partial payments are approved.
+- Cross-row allocation and refund totals are guarded by transactional application logic and row locks; PostgreSQL row-level checks and foreign keys do not enforce those aggregate sums.
 - Review Prisma 7 configuration and generated-client setup against the actual repository/tooling.
 
 ## 8. Historical data and deletion policy
 
 BR-10 requires history preservation when users, stations, or categories are deactivated. Prefer inactive flags/status and timestamps. Avoid cascading deletes from users/stations/categories into reservation, session, or payment history. Define restricted deletion behavior for referenced records.
 
-## 9. Open schema decisions
+## 9. Phase 7 payment schema
 
-1. Exact required user registration/profile fields.
-2. Whether Owner is seeded or created through a setup process.
+The approved Phase 7 model separates hold, payment, allocation, refund, and audit concerns:
+
+- `ReservationHold` is separate from `Reservation.status`; it has its own `ACTIVE`, `CONFIRMED`, `EXPIRED`, and `CANCELLED` lifecycle and a server-enforced `expiresAt`.
+- `Payment` has one billable reservation/session target and may retain its originating hold, payment kind, manual or online verification status, transaction reference, verifier, and audit relations.
+- `PaymentAllocation` distributes a verified payment across a reservation or session without duplicating the original payment amount.
+- `PaymentRefund` preserves partial/full refund history and its approving employee/owner.
+- Refund request keys provide idempotency for retry-safe refund processing.
+- `PaymentAction` provides immutable payment/hold/refund audit events.
+- Supported methods are `CASH`, `BKASH`, `NAGAD`, `CARD`, and `BANK_TRANSFER`.
+- Aggregate statuses are `PENDING`, `PARTIALLY_PAID`, `PAID`, `REFUNDED`, and `PARTIALLY_REFUNDED`; they are calculated by backend services.
+- Aggregate statuses are derived from verified allocations and processed refunds rather than stored redundantly on Reservation or GamingSession.
+- Reservation advances use 30% of the locked `estimatedCost`.
+- Linked reservation/session payments use restricted foreign keys to preserve financial history.
+- Method/reference uniqueness prevents duplicate online references within the same payment method scope.
+
+## 10. Remaining schema and rollout items
+
+The Phase 7 payment policies and target relationships are approved and described
+in §9. They are not open decisions. The Prisma payment schema and proposed
+additive migration are present, but the migration remains unapplied and the
+PostgreSQL payment integration workflows are not yet verified.
+
+Remaining project decisions outside the approved payment policy:
+1. Optional user profile fields beyond the currently implemented account fields.
+2. Owner bootstrap/provisioning process.
 3. Employee permission granularity.
-4. Reservation states and cancellation policy.
-5. Booking duration representation and limits.
-6. Guest identity fields and retention.
-7. Payment methods, refunds, advance/partial payments.
-8. Whether payments attach to sessions, reservations, or an invoice entity.
-9. Session billing rounding/minimum duration and rate snapshot timing.
-10. Audit fields required for operational changes.
+
+Notification delivery and payment-gateway integration are future work, not
+requirements for the Phase 7 schema.
 
 ## 10. Schema acceptance checklist
 

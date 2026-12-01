@@ -42,7 +42,7 @@ The phase sequence follows the PRD's 11-phase delivery plan. Phases may overlap 
 | 4. Stations & categories | Category CRUD and base hourly rate; station registration, unique number, status; authorized employee access | Categories/stations manageable; status and uniqueness rules tested |
 | 5. Reservations | Customer bookings, employee-created guest/on-behalf workflows, availability and overlap checks, cancellation workflow | Conflicting confirmed bookings rejected; ownership enforced |
 | 6. Gaming sessions | Start/end session; station assignment; duration and price calculation; history | No duplicate active station session; charges reproducible |
-| 7. Payments | Record amount/method/date and association; status/history; owner transaction review | Payment records validated and retained |
+| 7. Payments | Manual methods CASH/BKASH/NAGAD/CARD/BANK_TRANSFER; ten-minute reservation holds; 30% locked-price advances; staff verification; payment allocations/status/history; refunds and audit | A hold confirms only after staff verifies payment; expiry releases the slot; outstanding balances/refund limits are enforced; cancellation/no-show forfeiture and café refunds are recorded; integration and concurrency tests run against the approved migration |
 | 8. React frontend | Responsive role-aware screens and forms | Core journeys usable on desktop/mobile |
 | 9. API integration & testing | Connect UI to REST API; Postman collection; functional and integration tests | End-to-end MVP workflows pass |
 | 10. Security & bug fixing | Authorization review, input validation, error handling, conflict/race tests, regression fixes | Security and data-integrity acceptance criteria pass |
@@ -142,18 +142,29 @@ This ordering elaborates the PRD phases; it does not change their priority.
 | Database inconsistency | Transactions for related state changes, constraints, integrity tests |
 | Semester/team constraints | MVP-first sequencing; defer Could Have features |
 
-## 9. Dependencies and unresolved policy decisions
+## 9. Policy, implementation, and verification status
 
-Before finalizing affected workflows, obtain café decisions on:
-- Cancellation policy.
-- Advance payment.
-- Minimum/maximum booking duration.
-- Session billing and rounding.
-- Station-specific pricing conditions.
-- Supported payment methods.
-- Guest-customer identification.
+### Approved business policies
+- Phase 7 payment methods, ten-minute holds, 30% locked-price advances, staff
+  verification, allocations, aggregate statuses, refunds, forfeiture, and
+  customer-consented late-payment handling are approved; see the Phase 7 row
+  above and PRD §5.5.
+- Reservation cancellation/no-show rules, reservation timing, guest handling,
+  session billing, and price snapshots have also been approved in their
+  respective phases. Do not track these as unresolved policy questions.
 
-The project plan should track these as decisions, not assume defaults.
+### Implementation and verification
+- Phase 7 service, route, validation, and schema changes are implemented in
+  source.
+- The additive Phase 7 migration is still pending. PostgreSQL payment,
+  allocation, refund, and concurrency workflows remain unverified until the
+  migration is separately approved and the integration tests pass against it.
+
+### Future work
+- Notification delivery and actual payment-gateway integration are outside
+  Phase 7; no external payment API is used.
+- Remaining non-payment project decisions, such as Owner provisioning and
+  employee permission granularity, should be tracked independently.
 
 ## 10. Deliverables
 

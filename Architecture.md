@@ -166,7 +166,9 @@ The PRD does not specify rounding, minimum billable duration, or whether price i
 4. Preserve transaction history; do not erase financial records when an account is deactivated.
 5. Permit owner transaction review.
 
-Payment method list, partial-payment behavior, refunds workflow, and advance payments require policy confirmation.
+Phase 7 payment policy is approved: CASH, BKASH, NAGAD, CARD, and BANK_TRANSFER are supported; 30% reservation advances use locked pricing; payments support allocation, verification, partial/full refunds, and immutable audit history.
+
+Online reservation requests create a separate ten-minute hold, not a Reservation lifecycle state. A customer submits the transaction reference; OWNER/EMPLOYEE verification atomically creates the confirmed reservation and allocates its advance. Expired holds release slots even if proof is pending. Late payments remain unallocated for manual handling and can be applied elsewhere only with recorded customer consent. Customer cancellation and no-show forfeit the advance; café cancellation records a separate full refund. Aggregate payment status is calculated from verified allocations and processed refunds.
 
 ## 7. Authorization baseline
 
@@ -232,10 +234,8 @@ Use environment-specific configuration and secure database credentials. Hosting 
 | JWT storage and refresh strategy | Not specified by PRD; security-sensitive |
 | Employee permission granularity | PRD says “as permitted” without a permission catalogue |
 | Reservation status lifecycle | Status is required but exact values are not listed |
-| Cancellation and advance-payment policy | Explicitly listed for validation |
 | Booking duration limits | Explicitly listed for validation |
 | Billing rounding/minimum duration | Explicitly listed for validation |
-| Payment methods/refunds/partial payments | Only examples of statuses are given |
 | Guest identity fields and retention | Explicitly listed for validation |
 | API payloads, pagination, versioning | Not prescribed |
 | Hosting, backups, monitoring | Provider and operational policy not prescribed |

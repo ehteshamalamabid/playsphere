@@ -4,6 +4,10 @@ import {
   lockStationCategoryRow,
   lockStationRow,
 } from '../../lib/stationLock.js';
+import {
+  lockReservationRow,
+  lockSessionRow,
+} from '../../lib/paymentLock.js';
 import { calculateSessionAmounts } from './gamingSession.billing.js';
 
 const sessionSelect = {
@@ -158,7 +162,7 @@ function translateConstraintError(error) {
   throw error;
 }
 
-export function createGamingSessionService(prisma) {
+export function createGamingSessionService(prisma, paymentService) {
   async function getSessionOrThrow(sessionId) {
     const session = await prisma.gamingSession.findUnique({
       where: { id: sessionId },
@@ -214,6 +218,7 @@ export function createGamingSessionService(prisma) {
           let reservationHourlyRate = null;
 
           if (input.reservationId) {
+            await lockReservationRow(transaction, input.reservationId);
             const linked = await getSessionReservation(
               transaction,
               input.reservationId,
@@ -328,12 +333,16 @@ export function createGamingSessionService(prisma) {
         prisma.$transaction(async (transaction) => {
           const initial = await transaction.gamingSession.findUnique({
             where: { id: sessionId },
-            select: { stationId: true },
+            select: { stationId: true, reservationId: true },
           });
           if (!initial) throw new HttpError(404, 'Gaming session not found');
 
           const lockedStations = await lockStationRow(transaction, initial.stationId);
           if (lockedStations.length === 0) throw new HttpError(404, 'Station not found');
+          if (initial.reservationId) {
+            await lockReservationRow(transaction, initial.reservationId);
+          }
+          await lockSessionRow(transaction, sessionId);
 
           const session = await transaction.gamingSession.findFirst({
             where: { id: sessionId, status: 'ACTIVE' },
@@ -379,12 +388,16 @@ export function createGamingSessionService(prisma) {
         prisma.$transaction(async (transaction) => {
           const initial = await transaction.gamingSession.findUnique({
             where: { id: sessionId },
-            select: { stationId: true },
+            select: { stationId: true, reservationId: true },
           });
           if (!initial) throw new HttpError(404, 'Gaming session not found');
 
           const lockedStations = await lockStationRow(transaction, initial.stationId);
           if (lockedStations.length === 0) throw new HttpError(404, 'Station not found');
+          if (initial.reservationId) {
+            await lockReservationRow(transaction, initial.reservationId);
+          }
+          await lockSessionRow(transaction, sessionId);
 
           const session = await transaction.gamingSession.findFirst({
             where: { id: sessionId, status: 'ACTIVE' },
@@ -445,10 +458,16 @@ export function createGamingSessionService(prisma) {
             where: { id: session.stationId, status: 'IN_USE' },
             data: { status: 'AVAILABLE' },
           });
-          return transaction.gamingSession.findUnique({
+          const paymentSummary = paymentService && await paymentService.isSchemaReady()
+            ? await paymentService.refreshTargetStatus(transaction, { sessionId: session.id })
+            : null;
+          const completed = await transaction.gamingSession.findUnique({
             where: { id: session.id },
             select: sessionSelect,
           });
+          return paymentSummary
+            ? { ...completed, aggregatePaymentStatus: paymentSummary.summary.status }
+            : completed;
         }),
       );
     },

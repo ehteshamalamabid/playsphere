@@ -23,6 +23,50 @@ enum SessionStatus {
 
 enum PaymentStatus {
   PENDING
+  PARTIALLY_PAID
   PAID
   REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PaymentVerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  LATE_MANUAL_HANDLING
+}
+
+enum ReservationHoldStatus {
+  ACTIVE
+  CONFIRMED
+  EXPIRED
+  CANCELLED
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  PROCESSED
+  REJECTED
+}
+
+enum PaymentKind {
+  ADVANCE
+  FINAL
+  WALK_IN
+  ADJUSTMENT
+}
+
+enum PaymentActionType {
+  SUBMITTED
+  VERIFIED
+  REJECTED
+  REFUND_APPROVED
+  REFUND_PROCESSED
+  FORFEITED
+  MANUAL_HANDLING
+  ALLOCATED
+  TRANSFERRED
+  TRANSFER_CONSENTED
+  HOLD_EXPIRED
 }

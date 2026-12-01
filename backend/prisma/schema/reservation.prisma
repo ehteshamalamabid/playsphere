@@ -18,6 +18,10 @@ model Reservation {
   station   Station        @relation(fields: [stationId], references: [id], onDelete: Restrict)
   createdBy User?          @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   session   GamingSession?
+  hold      ReservationHold?
+  payments  Payment[]
+  allocations PaymentAllocation[]
+  paymentActions PaymentAction[]
 
   @@index([stationId, startAt, endAt, status])
   @@index([customerId, startAt])

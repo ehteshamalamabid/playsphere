@@ -29,7 +29,7 @@ export function createReservationRouter(reservationService, authenticate) {
   router.get('/', validateQuery(validateReservationFilters), controller.list);
   router.post(
     '/',
-    authorize('CUSTOMER', 'EMPLOYEE', 'OWNER'),
+    authorize('EMPLOYEE', 'OWNER'),
     validateCreateBody,
     controller.create,
   );
@@ -38,6 +38,11 @@ export function createReservationRouter(reservationService, authenticate) {
     '/:id/cancel',
     authorize('CUSTOMER', 'EMPLOYEE', 'OWNER'),
     controller.cancel,
+  );
+  router.post(
+    '/:id/no-show',
+    authorize('EMPLOYEE', 'OWNER'),
+    controller.markNoShow,
   );
 
   return router;

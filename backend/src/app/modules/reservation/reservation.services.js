@@ -4,6 +4,11 @@ import {
   lockStationCategoryRow,
   lockStationRow,
 } from '../../lib/stationLock.js';
+import {
+  isPhase7SchemaReady,
+  lockPaymentRow,
+  lockReservationRow,
+} from '../../lib/paymentLock.js';
 import { calculateReservationEstimatedCost } from './reservation.pricing.js';
 
 const reservationSelect = (includeGuestDetails) => ({
@@ -84,6 +89,18 @@ async function evaluateAvailability(prisma, { stationId, startAt, endAt }) {
     select: { id: true },
   });
   if (conflict) return { available: false, reason: 'RESERVATION_CONFLICT' };
+  const phase7Ready = await isPhase7SchemaReady(prisma);
+  const activeHold = phase7Ready ? await prisma.reservationHold.findFirst({
+    where: {
+      stationId,
+      status: 'ACTIVE',
+      expiresAt: { gt: new Date() },
+      startAt: { lt: endAt },
+      endAt: { gt: startAt },
+    },
+    select: { id: true },
+  }) : null;
+  if (activeHold) return { available: false, reason: 'RESERVATION_CONFLICT' };
   return { available: true };
 }
 
@@ -108,7 +125,7 @@ function availabilityError(reason) {
   return new HttpError(409, messages[reason] || 'Station is not available for this reservation');
 }
 
-export function createReservationService(prisma) {
+export function createReservationService(prisma, paymentService) {
   return {
     async checkAvailability(interval) {
       return prisma.$transaction((transaction) =>
@@ -212,43 +229,199 @@ export function createReservationService(prisma) {
     },
 
     async cancelReservation(actor, reservationId) {
-      const where = { id: reservationId };
-      if (actor.role === 'CUSTOMER') where.customerId = actor.id;
-      const existing = await prisma.reservation.findFirst({
-        where,
-        select: {
-          id: true,
-          status: true,
-          startAt: true,
-        },
-      });
-      if (!existing) throw new HttpError(404, 'Reservation not found');
-      if (existing.status !== 'CONFIRMED') {
-        throw new HttpError(409, 'Only confirmed reservations can be cancelled');
-      }
+      return prisma.$transaction(async (transaction) => {
+        const where = { id: reservationId };
+        if (actor.role === 'CUSTOMER') where.customerId = actor.id;
+        const initial = await transaction.reservation.findFirst({
+          where,
+          select: { id: true, stationId: true },
+        });
+        if (!initial) throw new HttpError(404, 'Reservation not found');
 
-      const now = new Date();
-      if (existing.startAt.getTime() <= now.getTime()) {
-        throw new HttpError(409, 'Reservations cannot be cancelled after their scheduled start');
-      }
+        await lockStationRow(transaction, initial.stationId);
+        await lockReservationRow(transaction, reservationId);
+        const existing = await transaction.reservation.findFirst({
+          where,
+          select: { id: true, status: true, startAt: true, stationId: true },
+        });
+        if (!existing) throw new HttpError(404, 'Reservation not found');
+        if (existing.status !== 'CONFIRMED') {
+          throw new HttpError(409, 'Only confirmed reservations can be cancelled');
+        }
 
-      const updateWhere = {
-        id: reservationId,
-        status: 'CONFIRMED',
-        startAt: { gt: now },
-      };
-      if (actor.role === 'CUSTOMER') updateWhere.customerId = actor.id;
-      const result = await prisma.reservation.updateMany({
-        where: updateWhere,
-        data: {
-          status: 'CANCELLED',
-          cancelledAt: now,
-        },
+        const now = new Date();
+        if (existing.startAt.getTime() <= now.getTime()) {
+          throw new HttpError(409, 'Reservations cannot be cancelled after their scheduled start');
+        }
+        const activeLinkedSession = await transaction.gamingSession.findFirst({
+          where: { reservationId, status: 'ACTIVE' },
+          select: { id: true },
+        });
+        if (activeLinkedSession) {
+          throw new HttpError(409, 'Reservation with an active gaming session cannot be cancelled');
+        }
+        const updateWhere = {
+          id: reservationId,
+          status: 'CONFIRMED',
+          startAt: { gt: now },
+        };
+        if (actor.role === 'CUSTOMER') updateWhere.customerId = actor.id;
+        const result = await transaction.reservation.updateMany({
+          where: updateWhere,
+          data: { status: 'CANCELLED', cancelledAt: now },
+        });
+        if (result.count !== 1) {
+          throw new HttpError(409, 'Reservation is no longer eligible for cancellation');
+        }
+
+        if (!(await isPhase7SchemaReady(transaction))) {
+          return getReservationForActor(transaction, actor, reservationId);
+        }
+
+        const paymentRows = await transaction.payment.findMany({
+          where: {
+            reservationId,
+            kind: 'ADVANCE',
+            verificationStatus: 'VERIFIED',
+          },
+          select: { id: true },
+        });
+        for (const payment of paymentRows) await lockPaymentRow(transaction, payment.id);
+        const advancePayments = await transaction.payment.findMany({
+          where: {
+            reservationId,
+            kind: 'ADVANCE',
+            verificationStatus: 'VERIFIED',
+          },
+          include: { refunds: true },
+        });
+        for (const payment of advancePayments) {
+          const refunded = payment.refunds
+            .filter((refund) => ['APPROVED', 'PROCESSED'].includes(refund.status))
+            .reduce((sum, refund) => sum.add(new Prisma.Decimal(refund.amount.toString())), new Prisma.Decimal(0));
+          const refundable = new Prisma.Decimal(payment.amount.toString()).sub(refunded);
+          if (actor.role === 'CUSTOMER') {
+            if (refundable.greaterThan(0)) {
+              await transaction.paymentAction.create({
+                data: {
+                  paymentId: payment.id,
+                  reservationId,
+                  actorId: actor.id,
+                  action: 'FORFEITED',
+                  details: 'Customer cancellation: advance is non-refundable',
+                },
+              });
+            }
+          } else if (refundable.greaterThan(0)) {
+            const refund = await transaction.paymentRefund.create({
+              data: {
+                paymentId: payment.id,
+                approvedById: actor.id,
+                amount: refundable,
+                method: payment.method,
+                status: 'PROCESSED',
+                requestKey: `cancel:${reservationId}:${payment.id}`,
+                reference: null,
+                reason: 'Cafe-initiated reservation cancellation: full advance refund',
+                processedAt: now,
+              },
+            });
+            await transaction.paymentAction.create({
+              data: {
+                paymentId: payment.id,
+                refundId: refund.id,
+                reservationId,
+                actorId: actor.id,
+                action: 'REFUND_PROCESSED',
+                details: 'Café-initiated cancellation refunded the remaining advance',
+              },
+            });
+            await transaction.payment.update({
+              where: { id: payment.id },
+              data: { status: 'REFUNDED' },
+            });
+          }
+        }
+        if (paymentService) {
+          const targetStatus = await paymentService.refreshTargetStatus(transaction, { reservationId });
+          const reservation = await getReservationForActor(transaction, actor, reservationId);
+          return { ...reservation, aggregatePaymentStatus: targetStatus.summary.status };
+        }
+        return getReservationForActor(transaction, actor, reservationId);
       });
-      if (result.count !== 1) {
-        throw new HttpError(409, 'Reservation is no longer eligible for cancellation');
-      }
-      return getReservationForActor(prisma, actor, reservationId);
+    },
+
+    async markNoShow(actor, reservationId) {
+      return prisma.$transaction(async (transaction) => {
+        const initial = await transaction.reservation.findUnique({
+          where: { id: reservationId },
+          select: { id: true, stationId: true },
+        });
+        if (!initial) throw new HttpError(404, 'Reservation not found');
+
+        await lockStationRow(transaction, initial.stationId);
+        await lockReservationRow(transaction, reservationId);
+        const existing = await transaction.reservation.findUnique({
+          where: { id: reservationId },
+          select: { id: true, status: true, startAt: true, stationId: true },
+        });
+        if (!existing) throw new HttpError(404, 'Reservation not found');
+        if (existing.status !== 'CONFIRMED') {
+          throw new HttpError(409, 'Only confirmed reservations can be marked as no-show');
+        }
+        if (existing.startAt.getTime() >= Date.now()) {
+          throw new HttpError(409, 'Reservation cannot be marked as no-show before its scheduled start');
+        }
+        const activeLinkedSession = await transaction.gamingSession.findFirst({
+          where: { reservationId, status: 'ACTIVE' },
+          select: { id: true },
+        });
+        if (activeLinkedSession) {
+          throw new HttpError(409, 'Reservation with an active gaming session cannot be marked as no-show');
+        }
+        const marked = await transaction.reservation.updateMany({
+          where: { id: reservationId, status: 'CONFIRMED' },
+          data: { status: 'NO_SHOW', cancelledAt: new Date() },
+        });
+        if (marked.count !== 1) {
+          throw new HttpError(409, 'Reservation is no longer eligible for no-show processing');
+        }
+        if (!(await isPhase7SchemaReady(transaction))) {
+          return getReservationForActor(transaction, actor, reservationId);
+        }
+        const paymentRows = await transaction.payment.findMany({
+          where: { reservationId, kind: 'ADVANCE', verificationStatus: 'VERIFIED' },
+          select: { id: true },
+        });
+        for (const payment of paymentRows) await lockPaymentRow(transaction, payment.id);
+        const advancePayments = await transaction.payment.findMany({
+          where: { reservationId, kind: 'ADVANCE', verificationStatus: 'VERIFIED' },
+          select: { id: true },
+        });
+        for (const payment of advancePayments) {
+          const existingAction = await transaction.paymentAction.findFirst({
+            where: { paymentId: payment.id, reservationId, action: 'FORFEITED' },
+            select: { id: true },
+          });
+          if (!existingAction) {
+            await transaction.paymentAction.create({
+              data: {
+                paymentId: payment.id,
+                reservationId,
+                actorId: actor.id,
+                action: 'FORFEITED',
+                details: 'Reservation no-show: advance is forfeited',
+              },
+            });
+          }
+        }
+        if (paymentService) {
+          const targetStatus = await paymentService.refreshTargetStatus(transaction, { reservationId });
+          const reservation = await getReservationForActor(transaction, actor, reservationId);
+          return { ...reservation, aggregatePaymentStatus: targetStatus.summary.status };
+        }
+        return getReservationForActor(transaction, actor, reservationId);
+      });
     },
   };
 }

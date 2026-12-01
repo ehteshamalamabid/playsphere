@@ -23,6 +23,26 @@ export function validateId(value, fieldName) {
   return value.trim();
 }
 
+export function validatePositiveDecimal(value, fieldName) {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    throw new HttpError(400, `${fieldName} must be a positive decimal`);
+  }
+  const decimalPattern = /^\d+(?:\.\d{1,2})?$/;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) {
+      throw new HttpError(400, `${fieldName} must be a positive decimal`);
+    }
+  } else if (!decimalPattern.test(value.trim())) {
+    throw new HttpError(400, `${fieldName} must be a positive decimal`);
+  }
+  const amount = value.toString();
+  const [whole, fraction = ''] = amount.split('.');
+  if (Number(whole) <= 0 && Number(fraction) <= 0) {
+    throw new HttpError(400, `${fieldName} must be greater than zero`);
+  }
+  return amount;
+}
+
 export function validateTimestamp(value, fieldName) {
   const parts = typeof value === 'string' ? value.match(timestampPattern) : null;
   if (!parts) {
