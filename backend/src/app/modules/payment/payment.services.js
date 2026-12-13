@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { HttpError } from '../../utils/httpError.js';
 import { isTransactionConflict } from '../../utils/transactionErrors.js';
 import { lockStationRow, lockStationCategoryRow } from '../../lib/stationLock.js';
+import { hasActiveHoldOverlap } from '../../lib/reservationHold.js';
 import {
   isPhase7SchemaReady,
   lockHoldRow,
@@ -102,16 +103,6 @@ function overlapWhere(stationId, startAt, endAt) {
   return {
     stationId,
     status: 'CONFIRMED',
-    startAt: { lt: endAt },
-    endAt: { gt: startAt },
-  };
-}
-
-function activeHoldOverlapWhere(stationId, startAt, endAt, now) {
-  return {
-    stationId,
-    status: 'ACTIVE',
-    expiresAt: { gt: now },
     startAt: { lt: endAt },
     endAt: { gt: startAt },
   };
@@ -468,6 +459,27 @@ export function createPaymentService(prisma) {
     }
   }
 
+  async function expireStationHolds(stationId) {
+    return execute(() => prisma.$transaction(async (transaction) => {
+      await requireSchema(transaction);
+      const holds = await transaction.reservationHold.findMany({
+        where: {
+          stationId,
+          status: 'ACTIVE',
+          expiresAt: { lte: new Date() },
+        },
+        select: { id: true, createdById: true },
+      });
+      holds.sort((left, right) => left.id.localeCompare(right.id));
+      let expiredCount = 0;
+      for (const hold of holds) {
+        await lockHoldRow(transaction, hold.id);
+        if (await expireHoldTransaction(transaction, hold, hold.createdById)) expiredCount += 1;
+      }
+      return expiredCount;
+    }));
+  }
+
   return {
     refreshTargetStatus,
     async isSchemaReady() {
@@ -491,6 +503,7 @@ export function createPaymentService(prisma) {
     },
 
     async createHold(actor, input, guestOptions = {}) {
+      await expireStationHolds(input.stationId);
       return execute(() => prisma.$transaction(async (transaction) => {
         await requireSchema(transaction);
         const existing = await findRequestHold(transaction, input, actor, guestOptions);
@@ -505,19 +518,6 @@ export function createPaymentService(prisma) {
           select: { id: true, status: true, categoryId: true, hourlyRateOverride: true },
         });
         if (!station) throw new HttpError(404, 'Station not found');
-        const expiredHolds = await transaction.reservationHold.findMany({
-          where: {
-            stationId: station.id,
-            status: 'ACTIVE',
-            expiresAt: { lte: now },
-          },
-          select: { id: true, createdById: true },
-        });
-        expiredHolds.sort((left, right) => left.id.localeCompare(right.id));
-        for (const expiredHold of expiredHolds) {
-          await lockHoldRow(transaction, expiredHold.id);
-          await expireHoldTransaction(transaction, expiredHold, expiredHold.createdById);
-        }
         if (station.status === 'MAINTENANCE' || station.status === 'INACTIVE') {
           throw new HttpError(409, 'Station is under maintenance or inactive');
         }
@@ -546,10 +546,12 @@ export function createPaymentService(prisma) {
           where: overlapWhere(station.id, input.startAt, input.endAt),
           select: { id: true },
         })) throw new HttpError(409, 'Reservation overlaps a confirmed reservation');
-        if (await transaction.reservationHold.findFirst({
-          where: activeHoldOverlapWhere(station.id, input.startAt, input.endAt, now),
-          select: { id: true },
-        })) throw new HttpError(409, 'Reservation overlaps an active payment hold');
+        if (await hasActiveHoldOverlap(
+          transaction,
+          station.id,
+          input.startAt,
+          input.endAt,
+        )) throw new HttpError(409, 'Reservation overlaps an active payment hold');
 
         const customerId = actor?.role === 'CUSTOMER' ? actor.id : input.customerId ?? null;
         if (customerId) {

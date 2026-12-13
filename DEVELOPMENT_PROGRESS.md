@@ -812,3 +812,107 @@ and guest lookups against the real API; create/select reservations; start
 registered, guest-reservation, and walk-in sessions; and select/collect
 payments. Confirm partial allocations, pending verification, and the automatic
 session-completion payment handoff against backend-returned balances.
+
+## Vercel, Neon, and Blob deployment preparation — 2026-12-13
+
+Implemented without deploying, applying migrations, or connecting to any
+database:
+
+- The backend's existing default-exported `src/app.js` is the Vercel Express
+  Function entry. `src/server.js` remains the local listener for `npm run dev`
+  and `npm start`; it no longer starts a hold-cleanup interval. `/api/health`
+  remains the stateless health endpoint. Production CORS requires exact HTTPS
+  origin(s) supplied by `CORS_ORIGIN`, and server error logs include only
+  non-secret error identity/code and request method/path.
+- Hold overlap checks use `expiresAt > clock_timestamp()` in PostgreSQL, so
+  time-expired holds stop blocking even if their status still says `ACTIVE`.
+  Expired holds are marked and pending proofs are transitioned during
+  on-demand cleanup before a new hold is created, or during existing hold
+  read/payment/verification operations. Cleanup takes hold locks in a separate
+  transaction before station booking locks; the 10-minute duration, allocation
+  rules, and refund rules are unchanged. No interval or Cron is required.
+- Added Vercel Blob client/server SDK support. Local uploads continue using the
+  filesystem and the existing JPEG/PNG/WebP signature and 5 MB checks.
+  Production Owners obtain path/type/size-restricted client upload
+  authorization, send bytes directly from the browser to Blob, and then ask
+  the backend to validate Blob metadata and actual image bytes before storing
+  the public URL. The Blob read/write token is backend-only. Replacement and
+  removal use row-locked category updates and safely remove the previous
+  object. The migration utility provides a guarded dry-run and explicit apply
+  mode for existing filesystem images; it refuses `Playsphereai` and
+  `playsphere_phase7_test`.
+- Prisma CLI configuration selects `DIRECT_URL` and falls back to
+  `DATABASE_URL`; runtime adapter continues using pooled `DATABASE_URL`. The
+  `pg` pool defaults to five connections with bounded idle/connect timeouts.
+  Backend deployment build runs `prisma generate`, not migrations.
+- Frontend uses `VITE_API_URL` (with `VITE_API_BASE_URL` as a compatibility
+  alias), rejects missing/localhost/non-HTTPS production API configuration,
+  and has a Vercel SPA fallback. Both Vercel project configurations keep the
+  existing monorepo structure.
+
+### Vercel project setup
+
+- Frontend project root: `frontend`; Framework Preset: Vite; build command
+  `npm run build`; output directory `dist`.
+- Backend project root: `backend`; Framework Preset: Express; build command
+  `npm run build` (Prisma Client generation); Express Function is the exported
+  `src/app.js`.
+- Frontend project environment: `VITE_API_URL=https://<backend-domain>`.
+- Backend project environment: `NODE_ENV=production`,
+  `DATABASE_URL=<Neon pooled URL>`, `DIRECT_URL=<Neon direct URL>`,
+  `JWT_SECRET=<random secret of at least 32 characters>`,
+  `JWT_EXPIRES_IN=1h`, `CORS_ORIGIN=https://<frontend-domain>`, and
+  `BLOB_READ_WRITE_TOKEN=<Vercel Blob read/write token>`. Add only intentional
+  HTTPS frontend preview origins to `CORS_ORIGIN`. The database pool settings
+  are optional and default to max 5 / idle 10000 ms / connect 5000 ms.
+  `BLOB_READ_WRITE_TOKEN` must never be defined in the frontend project.
+
+### Manual production database and image procedure
+
+1. In a trusted local checkout, configure the production Neon pooled
+   `DATABASE_URL` and direct `DIRECT_URL` only in the backend process
+   environment. Independently confirm the hostname and database name before
+   any command that connects.
+2. From `backend/`, run `npm run prisma:migrate:deploy`, then
+   `npm run prisma:generate`. These commands are deliberately not part of
+   Vercel deployments. Do not run `migrate reset`; no migration was generated
+   or applied for this deployment preparation.
+3. If production categories refer to local image files, ensure the matching
+   files are available under `backend/uploads/category-images/`. Set
+   `CATEGORY_IMAGE_MIGRATION_DATABASE` and
+   `CATEGORY_IMAGE_MIGRATION_HOST` to the exact intended database identity,
+   configure the backend `BLOB_READ_WRITE_TOKEN`, and run
+   `npm run images:migrate-to-blob` for a read-only dry run. Verify every
+   category/file mapping; only then run
+   `npm run images:migrate-to-blob -- --apply`. The script updates only image
+   URLs, does not alter schema, and refuses the protected development/test
+   database names.
+4. Configure the environment variables above in their respective Vercel
+   projects, connect the same Git repository with the specified project root,
+   and deploy only after the manual database/image preparation is approved.
+   No deployment or production database operation was performed in this task.
+
+### Verification
+
+Deployment-focused checks:
+- Backend database-independent tests — 58 passed, 0 failed. Both PostgreSQL
+  integration test files were excluded.
+- Backend `npm test` — safely refused before connecting because
+  `TEST_DATABASE_URL` is not configured for `playsphere_phase7_test`; no
+  database connection or migration was attempted.
+- Frontend `npm test` — 35 passed, 0 failed.
+- Frontend production `npm run build` — passed with
+  `VITE_API_URL=https://playsphere-api.vercel.app`; the built application
+  contains no localhost API URL.
+- Backend `npx prisma validate` and `npm run build` (Prisma Client generation)
+  — passed with Prisma 7.10.1.
+- Backend JavaScript syntax checks — 89 files passed. Vercel configuration
+  JSON validation and `git diff --check` — passed.
+- `npm audit --omit=dev` reported transitive dependency advisories: 8 in the
+  backend (7 high, 1 critical) and 4 high in the frontend. The suggested
+  `--force` remediation includes breaking package changes, so no forced
+  dependency upgrades were made; review and resolve these advisories before
+  production release.
+
+Blob uploads and database-backed hold expiry/concurrency remain unverified
+without configured Blob credentials and the guarded test database.

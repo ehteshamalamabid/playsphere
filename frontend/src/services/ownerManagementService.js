@@ -2,6 +2,7 @@ import { apiClient } from './apiClient.js';
 import { readCollection, readEntity } from './apiResponse.js';
 import { validateCategoryImageFile } from '../utils/categoryImage.js';
 import { normalizeCategoryDescription } from '../utils/categoryDescription.js';
+import { ACCESS_TOKEN_KEY } from '../utils/authStorage.js';
 
 export async function getEmployees() {
   const response = await apiClient.get('/api/users/employees');
@@ -67,6 +68,30 @@ export async function setCategoryActive(categoryId, isActive) {
 export async function uploadCategoryImage(categoryId, file) {
   const validationError = validateCategoryImageFile(file);
   if (validationError) throw new Error(validationError);
+  if (import.meta.env.PROD) {
+    const { upload } = await import('@vercel/blob/client');
+    const token = sessionStorage.getItem(ACCESS_TOKEN_KEY);
+    if (!token) throw new Error('Sign in again before uploading a category image.');
+    const extension = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+    }[file.type];
+    const pathname = `category-images/${categoryId}/${crypto.randomUUID()}.${extension}`;
+    const handleUploadPath = `/api/categories/${encodeURIComponent(categoryId)}/image/upload-token`;
+    const blob = await upload(pathname, file, {
+      access: 'public',
+      contentType: file.type,
+      handleUploadUrl: `${apiClient.defaults.baseURL}${handleUploadPath}`,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const response = await apiClient.post(
+      `/api/categories/${encodeURIComponent(categoryId)}/image/complete`,
+      { pathname: blob.pathname },
+    );
+    return readEntity(response, 'category', 'category');
+  }
+
   const response = await apiClient.put(`/api/categories/${categoryId}/image`, file, {
     headers: { 'Content-Type': file.type },
   });

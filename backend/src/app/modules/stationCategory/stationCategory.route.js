@@ -23,11 +23,23 @@ export function createStationCategoryRouter(categoryService, authenticate, optio
   });
   router.get('/', validateQuery(validateCategoryFilters), controller.list);
   router.get('/:id/image', controller.image);
-  router.put(
-    '/:id/image',
+  if (process.env.NODE_ENV !== 'production') {
+    router.put(
+      '/:id/image',
+      authorize('OWNER'),
+      express.raw({ type: () => true, limit: MAX_CATEGORY_IMAGE_BYTES }),
+      controller.uploadImage,
+    );
+  }
+  router.post(
+    '/:id/image/upload-token',
     authorize('OWNER'),
-    express.raw({ type: () => true, limit: MAX_CATEGORY_IMAGE_BYTES }),
-    controller.uploadImage,
+    controller.uploadToken,
+  );
+  router.post(
+    '/:id/image/complete',
+    authorize('OWNER'),
+    controller.completeBlobUpload,
   );
   router.delete('/:id/image', authorize('OWNER'), controller.removeImage);
   router.get('/:id', controller.get);

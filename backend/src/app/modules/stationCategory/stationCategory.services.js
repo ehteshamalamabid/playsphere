@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { HttpError } from '../../utils/httpError.js';
+import { isVercelBlobUrl } from './stationCategory.images.js';
 
 function presentCategory(category) {
   if (!category) return category;
@@ -15,7 +16,9 @@ function presentCategory(category) {
     createdAt: category.createdAt,
     updatedAt: category.updatedAt,
     imageUrl: category.imageName
-      ? `/api/categories/${encodeURIComponent(category.id)}/image?v=${updatedAt}`
+      ? isVercelBlobUrl(category.imageName)
+        ? category.imageName
+        : `/api/categories/${encodeURIComponent(category.id)}/image?v=${updatedAt}`
       : null,
   };
 }
@@ -27,6 +30,16 @@ export function createStationCategoryService(prisma) {
     });
     if (!category) throw new HttpError(404, 'Station category not found');
     return category;
+  }
+
+  async function lockCategory(transaction, categoryId) {
+    const rows = await transaction.$queryRaw`
+      SELECT "id"
+      FROM "StationCategory"
+      WHERE "id" = ${categoryId}
+      FOR UPDATE
+    `;
+    if (!rows.length) throw new HttpError(404, 'Station category not found');
   }
 
   return {
@@ -91,32 +104,46 @@ export function createStationCategoryService(prisma) {
     },
 
     async setCategoryImage(categoryId, imageName) {
-      const existing = await getCategoryOrThrow(categoryId);
-      const previousImageName = existing.imageName;
-      const category = await prisma.stationCategory.update({
-        where: { id: categoryId },
-        data: { imageName },
+      if (typeof imageName !== 'string' || imageName.length > 255) {
+        throw new HttpError(400, 'Category image URL is invalid');
+      }
+      return prisma.$transaction(async (transaction) => {
+        await lockCategory(transaction, categoryId);
+        const existing = await transaction.stationCategory.findUnique({
+          where: { id: categoryId },
+        });
+        const previousImageName = existing.imageName;
+        const category = await transaction.stationCategory.update({
+          where: { id: categoryId },
+          data: { imageName },
+        });
+        return {
+          category: presentCategory(category),
+          previousImageName,
+        };
       });
-      return {
-        category: presentCategory(category),
-        previousImageName,
-      };
     },
 
     async clearCategoryImage(categoryId) {
-      const existing = await getCategoryOrThrow(categoryId);
-      if (!existing.imageName) {
-        return { category: presentCategory(existing), previousImageName: null };
-      }
-      const previousImageName = existing.imageName;
-      const category = await prisma.stationCategory.update({
-        where: { id: categoryId },
-        data: { imageName: null },
+      return prisma.$transaction(async (transaction) => {
+        await lockCategory(transaction, categoryId);
+        const existing = await transaction.stationCategory.findUnique({
+          where: { id: categoryId },
+        });
+        if (!existing) throw new HttpError(404, 'Station category not found');
+        if (!existing.imageName) {
+          return { category: presentCategory(existing), previousImageName: null };
+        }
+        const previousImageName = existing.imageName;
+        const category = await transaction.stationCategory.update({
+          where: { id: categoryId },
+          data: { imageName: null },
+        });
+        return {
+          category: presentCategory(category),
+          previousImageName,
+        };
       });
-      return {
-        category: presentCategory(category),
-        previousImageName,
-      };
     },
   };
 }

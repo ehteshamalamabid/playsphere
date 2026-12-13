@@ -254,12 +254,17 @@ references, not ordinary unpaid balances.
 
 ## 10. Deployment view
 
-The PRD calls for affordable/free-tier hosting for frontend, backend, and database. It does not name a hosting provider or prescribe topology. Deployment should therefore keep these deployable units separate:
-- React frontend static build.
-- Node/Express API service.
-- PostgreSQL database service.
+Deployment uses two independent Vercel projects from this monorepo:
+- `frontend/`: Vite static build, output `dist/`, with an SPA fallback for React Router.
+- `backend/`: Vercel's Express framework runtime uses the default-exported `src/app.js` as one serverless Function. Local `src/server.js` remains the only persistent HTTP listener; it is not imported by the Function.
+- PostgreSQL: Neon, using a pooled `DATABASE_URL` for application traffic and a direct `DIRECT_URL` for Prisma migrations.
+- Category images: Vercel Blob public objects. Owner-authenticated upload authorization is issued by the backend; the browser receives only a short-lived, path/content/size-scoped upload token and sends image bytes directly to Blob.
 
-Use environment-specific configuration and secure database credentials. Hosting provider, domain, CI/CD, backup schedule, monitoring, and production scaling must be selected during implementation.
+Set `CORS_ORIGIN` to the actual HTTPS frontend origin (comma-separated exact origins are supported for approved preview domains). The frontend receives only `VITE_API_URL`, the public backend URL. Keep `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, and `BLOB_READ_WRITE_TOKEN` in the backend Vercel project's server-side environment only. The API has a stateless `/api/health` check and does not rely on a background process.
+
+Do not run schema migrations from either Vercel build. From a trusted checkout, verify the production Neon host/database and run `npm run prisma:migrate:deploy` from `backend/` with production `DIRECT_URL` and `DATABASE_URL` securely available, then run `npm run prisma:generate`. Never run `migrate reset` for deployment. If existing category images must be migrated, first run `npm run images:migrate-to-blob` as a guarded dry run, then use `--apply` only after confirming `CATEGORY_IMAGE_MIGRATION_DATABASE`, `CATEGORY_IMAGE_MIGRATION_HOST`, the source files, and the intended production database.
+
+Hold validity is based on `expiresAt` and a database-clock check in booking conflict queries. Expired holds are cleaned during later hold requests and hold operations; no interval or minute-based cron is required for correctness. See the deployment handoff in `DEVELOPMENT_PROGRESS.md` for the variable split and manual rollout sequence.
 
 ## 11. Architecture decisions still open
 
@@ -283,9 +288,11 @@ been applied in this task. Prisma validation/client generation, 52 backend
 non-database tests, 29 frontend tests, and the frontend production build passed
 on 2026-12-03. Database-backed integration tests were not run because the
 required `TEST_DATABASE_URL` and `TEST_DATABASE_HOST` were unavailable; no
-database was connected to or modified. `backend/prisma.config.ts` obtains the
-Prisma datasource from `DATABASE_URL`; test execution has a separate exact
-database-name and host safety guard.
+database was connected to or modified. At that verification point,
+`backend/prisma.config.ts` obtained the Prisma datasource from
+`DATABASE_URL`. Current deployment preparation adds `DIRECT_URL` with
+backward-compatible fallback to `DATABASE_URL`; test execution retains its
+separate exact database-name and host safety guard.
 
 ## 14. Customer discovery and operational workflows
 

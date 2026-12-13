@@ -4,6 +4,7 @@ import {
   lockStationCategoryRow,
   lockStationRow,
 } from '../../lib/stationLock.js';
+import { hasActiveHoldOverlap } from '../../lib/reservationHold.js';
 import {
   isPhase7SchemaReady,
   lockPaymentRow,
@@ -97,17 +98,9 @@ async function evaluateAvailability(prisma, { stationId, startAt, endAt }) {
   if (!phase7Ready) {
     throw new HttpError(503, 'Required booking and payment migrations have not been applied');
   }
-  const activeHold = await prisma.reservationHold.findFirst({
-    where: {
-      stationId,
-      status: 'ACTIVE',
-      expiresAt: { gt: new Date() },
-      startAt: { lt: endAt },
-      endAt: { gt: startAt },
-    },
-    select: { id: true },
-  });
-  if (activeHold) return { available: false, reason: 'RESERVATION_CONFLICT' };
+  if (await hasActiveHoldOverlap(prisma, stationId, startAt, endAt)) {
+    return { available: false, reason: 'RESERVATION_CONFLICT' };
+  }
   return { available: true };
 }
 

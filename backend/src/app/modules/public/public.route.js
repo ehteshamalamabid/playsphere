@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { createCategoryImageStore } from '../stationCategory/stationCategory.images.js';
+import { createCategoryImageStore, isVercelBlobUrl } from '../stationCategory/stationCategory.images.js';
 import { validateGuestReservationCreate } from '../reservation/reservation.validations.js';
 import { validateAvailabilityQuery } from '../reservation/reservation.validations.js';
 import { validateId } from '../../utils/requestValidation.js';
@@ -72,7 +72,9 @@ function publicCategory(category) {
     description: category.description,
     baseHourlyRate: category.baseHourlyRate,
     imageUrl: category.imageUrl
-      ? `/api/public/categories/${encodeURIComponent(category.id)}/image`
+      ? isVercelBlobUrl(category.imageUrl)
+        ? category.imageUrl
+        : `/api/public/categories/${encodeURIComponent(category.id)}/image`
       : null,
   };
 }
@@ -122,6 +124,10 @@ export function createPublicRouter({
   router.get('/categories/:categoryId/image', async (req, res, next) => {
     const categoryId = validateId(req.params.categoryId, 'categoryId');
     const imageName = await categoryService.getPublicCategoryImageName(categoryId);
+    if (isVercelBlobUrl(imageName)) {
+      res.redirect(302, imageName);
+      return;
+    }
     res.sendFile(imageStore.getPath(imageName), {
       headers: {
         'Cache-Control': 'public, max-age=300',

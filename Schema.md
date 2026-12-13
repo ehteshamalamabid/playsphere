@@ -384,11 +384,12 @@ The approved Phase 7 model separates hold, payment, allocation, refund, and audi
 The Phase 7 payment policies and target relationships are approved and described
 in §9. They are not open decisions. The additive image, description,
 business-hours/guest-booking/session-billing, and customer-contact migrations
-are present in the worktree and have not been applied by the current task. No database connection
-was made. `backend/prisma.config.ts` reads `DATABASE_URL`; backend database
-tests separately require `TEST_DATABASE_URL` and `TEST_DATABASE_HOST`, which
-were not configured for this verification. Do not apply migrations without
-independently confirming the exact target database.
+remain in the worktree; deployment preparation does not apply them or modify a
+database. `backend/prisma.config.ts` uses `DIRECT_URL` for Prisma commands and
+falls back to `DATABASE_URL` for existing local environments. Runtime Prisma
+Client uses the pooled `DATABASE_URL`; backend database tests separately
+require `TEST_DATABASE_URL` and `TEST_DATABASE_HOST`. Do not apply migrations
+without independently confirming the exact target database.
 
 Remaining project decisions outside the approved payment policy:
 1. Optional user profile fields beyond the currently implemented account fields.
@@ -415,17 +416,34 @@ requirements for the Phase 7 schema.
 
 ## 11. Station category image storage
 
-The category image field is nullable so existing categories remain valid
-without a photo. `StationCategory.imageName` stores only a generated file name;
-image bytes are kept under `backend/uploads/category-images/`, not in
-PostgreSQL. The additive migration is
-`20261202120000_add_station_category_image_name`.
+The category image field remains nullable so existing categories work without
+a photo. `StationCategory.imageName` retains its existing `VARCHAR(255)`
+column and supports both legacy generated filenames and Vercel Blob HTTPS
+URLs; no additional migration is needed for Blob. Local development continues
+to store validated JPEG, PNG, and WebP files under
+`backend/uploads/category-images/`. Production uses Vercel Blob public images
+and never treats the Function filesystem as durable storage.
 
-Do not reset or manually alter the database to install this change. From
-`backend/`, first confirm that the configured `DATABASE_URL` targets the
-intended development database, then run `npx prisma migrate deploy` and
-`npx prisma generate`. The migration is not applied automatically by the
-application or this task.
+Owner image uploads are authorized by the existing JWT/role middleware.
+Production uses Vercel Blob's client-upload protocol: a backend route grants a
+short-lived token restricted to the category path, allowed media types, and
+5 MB size; the browser never receives `BLOB_READ_WRITE_TOKEN`. The backend
+checks Blob metadata and image signatures before saving the public Blob URL.
+Replacing or removing an image clears/updates the database row under a
+category row lock, then removes the replaced Blob. Existing local files remain
+supported for development and can be copied with the guarded
+`backend/src/scripts/migrate-category-images-to-blob.js` utility.
+
+The nullable image column was introduced by
+`20261202120000_add_station_category_image_name`. No migration is run by a
+Vercel build. For production, first verify the intended Neon host/database,
+then from `backend/` run `npm run prisma:migrate:deploy` with `DIRECT_URL`
+pointing to the direct connection (the Prisma config falls back to
+`DATABASE_URL` for local setups), followed by `npm run prisma:generate`.
+For existing images, configure the migration utility's explicit database name
+and host guards, review the dry-run, then run
+`npm run images:migrate-to-blob -- --apply`. The utility refuses the protected
+`Playsphereai` development database and the `playsphere_phase7_test` database.
 
 ## 12. Station category descriptions
 
@@ -435,10 +453,11 @@ stores empty or whitespace-only values as null; create, update, list, and detail
 responses include the field. The additive migration is
 `20261202202400_add_station_category_description`.
 
-The migration remains unapplied. Confirm the configured `DATABASE_URL` targets
-the intended database before manually running `npx prisma migrate deploy` from
-`backend/`, followed by `npx prisma generate`. Do not reset or seed the
-database.
+The migration remains unapplied. Confirm `DIRECT_URL` and pooled
+`DATABASE_URL` target the intended database before manually running
+`npm run prisma:migrate:deploy` from `backend/`, followed by
+`npm run prisma:generate`. Local environments may omit `DIRECT_URL` and use
+`DATABASE_URL` for Prisma CLI commands. Do not reset or seed the database.
 
 ## 13. Operating hours, public guest booking, and billing snapshots
 

@@ -6,7 +6,7 @@ import { HttpError } from '../../utils/httpError.js';
 
 export const MAX_CATEGORY_IMAGE_BYTES = 5 * 1024 * 1024;
 
-const imageTypes = {
+export const CATEGORY_IMAGE_TYPES = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
@@ -17,7 +17,7 @@ const defaultDirectory = path.resolve(
   '../../../../uploads/category-images',
 );
 
-function detectImageType(buffer) {
+export function detectCategoryImageType(buffer) {
   if (
     buffer.length >= 8 &&
     buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) &&
@@ -46,6 +46,34 @@ function detectImageType(buffer) {
   return null;
 }
 
+export function validateCategoryImageBuffer(buffer, contentType) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new HttpError(400, 'An image file is required');
+  }
+  if (buffer.length > MAX_CATEGORY_IMAGE_BYTES) {
+    throw new HttpError(413, 'Category images must be 5 MB or smaller');
+  }
+  if (!Object.hasOwn(CATEGORY_IMAGE_TYPES, contentType)) {
+    throw new HttpError(415, 'Use a JPEG, PNG, or WebP image');
+  }
+  if (detectCategoryImageType(buffer) !== contentType) {
+    throw new HttpError(415, 'The image content does not match its supported format');
+  }
+}
+
+export function isVercelBlobUrl(value) {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' &&
+      url.hostname.endsWith('.public.blob.vercel-storage.com') &&
+      !url.username &&
+      !url.password;
+  } catch {
+    return false;
+  }
+}
+
 function requireSafeImageName(imageName) {
   if (typeof imageName !== 'string' || !imageNamePattern.test(imageName)) {
     throw new HttpError(404, 'Category image not found');
@@ -56,21 +84,10 @@ function requireSafeImageName(imageName) {
 export function createCategoryImageStore(directory = defaultDirectory) {
   return {
     async save(buffer, contentType) {
-      if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-        throw new HttpError(400, 'An image file is required');
-      }
-      if (buffer.length > MAX_CATEGORY_IMAGE_BYTES) {
-        throw new HttpError(413, 'Category images must be 5 MB or smaller');
-      }
-      if (!Object.hasOwn(imageTypes, contentType)) {
-        throw new HttpError(415, 'Use a JPEG, PNG, or WebP image');
-      }
-      if (detectImageType(buffer) !== contentType) {
-        throw new HttpError(415, 'The image content does not match its supported format');
-      }
+      validateCategoryImageBuffer(buffer, contentType);
 
       await mkdir(directory, { recursive: true });
-      const imageName = `${randomUUID()}.${imageTypes[contentType]}`;
+      const imageName = `${randomUUID()}.${CATEGORY_IMAGE_TYPES[contentType]}`;
       await writeFile(path.join(directory, imageName), buffer, { flag: 'wx' });
       return imageName;
     },

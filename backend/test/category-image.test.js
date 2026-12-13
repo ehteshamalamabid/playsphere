@@ -62,11 +62,23 @@ function createMemoryPrisma() {
         return category;
       },
     },
+    async $transaction(operation) {
+      return operation({
+        $queryRaw: async (_query, ...values) => (
+          categories.some((category) => category.id === values[0])
+            ? [{ id: values[0] }]
+            : []
+        ),
+        stationCategory: this.stationCategory,
+      });
+    },
   };
 }
 
 test('Owner image uploads are validated, replace old files, and remain role-protected', async () => {
   process.env.JWT_SECRET = 'test-secret-with-more-than-thirty-two-characters';
+  const originalBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
+  delete process.env.BLOB_READ_WRITE_TOKEN;
   const prisma = createMemoryPrisma();
   const imageDirectory = await mkdtemp(path.join(os.tmpdir(), 'PlaySphere-category-images-'));
   const app = express();
@@ -116,6 +128,29 @@ test('Owner image uploads are validated, replace old files, and remain role-prot
     assert.equal(created.status, 201);
     const category = created.body.data.category;
     assert.equal(category.imageUrl, null);
+    const uploadTokenBody = JSON.stringify({
+      type: 'blob.generate-client-token',
+      payload: {
+        pathname: `category-images/${category.id}/6c9ca805-3f13-404d-9665-6e131f7832b1.png`,
+      },
+    });
+    assert.equal((await request(`/api/categories/${category.id}/image/upload-token`, {
+      method: 'POST',
+      token: tokens.EMPLOYEE,
+      contentType: 'application/json',
+      body: uploadTokenBody,
+    })).status, 403);
+    const unconfiguredUpload = await request(
+      `/api/categories/${category.id}/image/upload-token`,
+      {
+        method: 'POST',
+        token: tokens.OWNER,
+        contentType: 'application/json',
+        body: uploadTokenBody,
+      },
+    );
+    assert.equal(unconfiguredUpload.status, 503);
+    assert.match(unconfiguredUpload.body.message, /BLOB_READ_WRITE_TOKEN/);
     assert.equal((await request(`/api/categories/${category.id}/image`, {
       token: tokens.OWNER,
     })).status, 404);
@@ -184,6 +219,8 @@ test('Owner image uploads are validated, replace old files, and remain role-prot
       body: JSON.stringify({ imageName: 'unsafe.png' }),
     })).status, 400);
   } finally {
+    if (originalBlobToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+    else process.env.BLOB_READ_WRITE_TOKEN = originalBlobToken;
     server.close();
     await once(server, 'close');
     await rm(imageDirectory, { recursive: true, force: true });

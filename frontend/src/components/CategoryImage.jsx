@@ -13,6 +13,11 @@ export default function CategoryImage({ category, compact = false }) {
 
     if (!category.imageUrl) return () => {};
 
+    if (/^https:\/\//i.test(category.imageUrl)) {
+      setImageSource(category.imageUrl);
+      return () => {};
+    }
+
     apiClient.get(category.imageUrl, { responseType: 'blob' })
       .then((response) => {
         if (!active) return;

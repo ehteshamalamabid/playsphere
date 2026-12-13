@@ -172,9 +172,10 @@ This ordering elaborates the PRD phases; it does not change their priority.
   were unavailable. Do not represent the backend unit run as integration
   verification.
 - Before applying any migration, independently verify the intended database
-  name and host. The Prisma CLI uses `DATABASE_URL`; test execution is guarded
-  by the separate test-only URL and explicit host checks. Never use the
-  development database for integration tests.
+  name and host. The Prisma CLI uses `DIRECT_URL`, falling back to
+  `DATABASE_URL` for local setups; test execution is guarded by the separate
+  test-only URL and explicit host checks. Never use the development database
+  for integration tests.
 
 ### Future work
 - Notification delivery and actual payment-gateway integration are outside
@@ -221,3 +222,34 @@ unapplied to the main database. The test database environment is not
 configured in this worktree, so database-backed integration checks must wait
 for the exact `playsphere_phase7_test` database identity and required pending
 migrations to be verified. Do not bypass the test safety guard.
+
+## 12. Vercel deployment preparation
+
+- Deploy `frontend/` and `backend/` as independent Vercel projects, with those
+  directories as their respective root directories. Frontend: Vite, `npm run
+  build`, output `dist/`; the SPA rewrite preserves direct React Router URLs.
+  Backend: Vercel Express runtime using the default-exported
+  `backend/src/app.js`; local `npm run dev` and `npm start` continue using
+  `backend/src/server.js`.
+- The backend build runs `prisma generate` only. Do not run migrations as part
+  of either Vercel build. For a manually approved production rollout, verify
+  the target Neon host/database, then run `npm run prisma:migrate:deploy` from
+  `backend/` with `DIRECT_URL` set to the direct connection and
+  `DATABASE_URL` set to the pooled runtime connection. Follow with
+  `npm run prisma:generate`. Never use `migrate reset`.
+- Configure a Neon pooled `DATABASE_URL` for runtime and a direct `DIRECT_URL`
+  for Prisma CLI commands. Runtime pool defaults: five connections, a 10-second
+  idle timeout, and a 5-second connection timeout.
+- Production category images use Vercel Blob. Owners receive only scoped
+  short-lived upload authorization; JPEG, PNG, WebP and the 5 MB limit are
+  validated server-side. Local development keeps filesystem storage. Existing
+  image records can be prepared using the guarded migration utility's dry run
+  and explicit `--apply`; verify the database identity and local source files
+  first.
+- Hold validity is timestamp-based, with database-clock checks in booking
+  conflicts and on-demand cleanup during hold creation and hold operations.
+  No resident process interval or minute-based Cron is needed.
+- Frontend Vercel variable: `VITE_API_URL`. Backend Vercel variables:
+  `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `CORS_ORIGIN`,
+  and `BLOB_READ_WRITE_TOKEN`. Keep all credentials in the backend project's
+  server-side environment; only the API base URL belongs in the frontend.

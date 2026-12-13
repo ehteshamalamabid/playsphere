@@ -153,7 +153,12 @@ test('reservation validation enforces identity, UTC offsets, status and duration
     ];
     const prisma = {
       $transaction: (callback) => callback(prisma),
-      async $queryRaw() {
+      async $queryRaw(query) {
+        if (Array.isArray(query)) {
+          const sql = query.join('');
+          if (sql.includes('to_regclass')) return [{ ready: true }];
+          if (sql.includes('FROM "ReservationHold"')) return [];
+        }
         return [{ ready: true }];
       },
       businessHours: {

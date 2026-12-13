@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { HttpError } from '../../utils/httpError.js';
+import { isVercelBlobUrl } from '../stationCategory/stationCategory.images.js';
 
 function presentStation(station) {
   if (!station?.category) return station;
@@ -12,7 +13,9 @@ function presentStation(station) {
     category: {
       ...category,
       imageUrl: imageName
-        ? `/api/categories/${encodeURIComponent(category.id)}/image?v=${updatedAt}`
+        ? isVercelBlobUrl(imageName)
+          ? imageName
+          : `/api/categories/${encodeURIComponent(category.id)}/image?v=${updatedAt}`
         : null,
     },
   };

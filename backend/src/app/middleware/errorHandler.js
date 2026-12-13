@@ -24,15 +24,22 @@ export function errorHandler(error, req, res, next) {
       ? error.status
       : 500);
   const isServerError = statusCode >= 500;
-  if (isServerError) console.error('Unhandled request error:', error);
+  if (isServerError) {
+    console.error('Unhandled request error:', {
+      name: typeof error.name === 'string' ? error.name : 'Error',
+      code: typeof error.code === 'string' ? error.code : undefined,
+      method: req.method,
+      path: req.path,
+    });
+  }
 
   res.status(statusCode).json({
     status: 'error',
-    message: isServerError
+    message: isServerError && error.exposeMessage !== true
       ? 'An unexpected server error occurred'
       : transactionConflict
         ? 'A conflicting operation was processed; retry the request'
         : error.message,
-    ...(error.details ? { details: error.details } : {}),
+    ...(!isServerError && error.details ? { details: error.details } : {}),
   });
 }
