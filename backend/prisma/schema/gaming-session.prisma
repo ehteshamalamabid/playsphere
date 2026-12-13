@@ -7,12 +7,18 @@ model GamingSession {
   endedById         String?
   guestName         String?
   guestContact      String?
+  guestContactNormalized String? @db.VarChar(100)
   startAt           DateTime
   endAt             DateTime?
   estimatedEndAt    DateTime?
   durationSeconds   Int?
   durationMinutes   Decimal?      @db.Decimal(12, 6)
   appliedHourlyRate Decimal?      @db.Decimal(12, 2)
+  categoryNameSnapshot String?     @db.VarChar(100)
+  actualBillableBlocks Int?
+  estimatedBillableBlocks Int?
+  billableBlocks    Int?
+  calculatedCharge  Decimal?       @db.Decimal(12, 2)
   totalCharge       Decimal?      @db.Decimal(12, 2)
   status            SessionStatus @default(ACTIVE)
   createdAt         DateTime      @default(now())
@@ -30,4 +36,5 @@ model GamingSession {
   @@index([stationId, status])
   @@index([customerId, startAt])
   @@index([startedById])
+  @@index([guestContactNormalized])
 }

@@ -28,6 +28,7 @@ export function createUserService(prisma) {
       const data = {};
       if (changes.name !== undefined) data.name = changes.name;
       if (changes.email !== undefined) data.email = changes.email;
+      if (changes.contactNumber !== undefined) data.contactNumber = changes.contactNumber;
       if (changes.password !== undefined) {
         if (!(await verifyPassword(changes.currentPassword, current.passwordHash))) {
           throw new HttpError(400, 'Current password is incorrect');

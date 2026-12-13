@@ -192,14 +192,50 @@ test('category and station management validates input, authorization, status and
     });
     assert.equal(invalidName.status, 400);
 
+    const invalidDescription = await request(baseUrl, '/api/categories', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Long description',
+        baseHourlyRate: '10.00',
+        description: 'x'.repeat(501),
+      },
+    });
+    assert.equal(invalidDescription.status, 400);
+
+    const invalidDescriptionType = await request(baseUrl, '/api/categories', {
+      method: 'POST',
+      token: ownerToken,
+      body: { name: 'Invalid description type', baseHourlyRate: '10.00', description: 12 },
+    });
+    assert.equal(invalidDescriptionType.status, 400);
+
+    const maximumDescription = 'x'.repeat(500);
+    const maximumDescriptionCategory = await request(baseUrl, '/api/categories', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Maximum description',
+        baseHourlyRate: '10.00',
+        description: maximumDescription,
+      },
+    });
+    assert.equal(maximumDescriptionCategory.status, 201);
+    assert.equal(maximumDescriptionCategory.body.data.category.description, maximumDescription);
+
     const categoryResponse = await request(baseUrl, '/api/categories', {
       method: 'POST',
       token: ownerToken,
-      body: { name: ' Standard PC ', baseHourlyRate: '10.25' },
+      body: {
+        name: ' Standard PC ',
+        baseHourlyRate: '10.25',
+        description: '  A comfortable standard gaming station.  ',
+      },
     });
     assert.equal(categoryResponse.status, 201);
     const category = categoryResponse.body.data.category;
     assert.equal(category.name, 'Standard PC');
+    assert.equal(category.description, 'A comfortable standard gaming station.');
     assert.equal(category.baseHourlyRate, '10.25');
     assert.ok(prisma.categories[0].baseHourlyRate instanceof Prisma.Decimal);
 
@@ -207,6 +243,16 @@ test('category and station management validates input, authorization, status and
       token: customerToken,
     });
     assert.equal(categoryRead.status, 200);
+    assert.equal(categoryRead.body.data.category.description, category.description);
+
+    const categoryList = await request(baseUrl, '/api/categories', {
+      token: employeeToken,
+    });
+    assert.equal(categoryList.status, 200);
+    assert.equal(
+      categoryList.body.data.categories.find(({ id }) => id === category.id).description,
+      category.description,
+    );
 
     const categoryUpdate = await request(baseUrl, `/api/categories/${category.id}`, {
       method: 'PATCH',
@@ -216,6 +262,82 @@ test('category and station management validates input, authorization, status and
     assert.equal(categoryUpdate.status, 200);
     assert.equal(categoryUpdate.body.data.category.baseHourlyRate, '11');
     assert.ok(prisma.categories[0].baseHourlyRate instanceof Prisma.Decimal);
+
+    const descriptionUpdate = await request(baseUrl, `/api/categories/${category.id}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      body: { description: '  Premium graphics and seating.  ' },
+    });
+    assert.equal(descriptionUpdate.status, 200);
+    assert.equal(
+      descriptionUpdate.body.data.category.description,
+      'Premium graphics and seating.',
+    );
+
+    const descriptionClear = await request(baseUrl, `/api/categories/${category.id}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      body: { description: ' \t ' },
+    });
+    assert.equal(descriptionClear.status, 200);
+    assert.equal(descriptionClear.body.data.category.description, null);
+
+    const tooLongDescriptionUpdate = await request(
+      baseUrl,
+      `/api/categories/${category.id}`,
+      {
+        method: 'PATCH',
+        token: ownerToken,
+        body: { description: 'x'.repeat(501) },
+      },
+    );
+    assert.equal(tooLongDescriptionUpdate.status, 400);
+
+    const missingDescriptionCategory = await request(baseUrl, '/api/categories', {
+      method: 'POST',
+      token: ownerToken,
+      body: { name: 'Legacy category', baseHourlyRate: '8.00' },
+    });
+    assert.equal(missingDescriptionCategory.status, 201);
+    assert.equal(missingDescriptionCategory.body.data.category.description, null);
+
+    const emptyDescriptionCategory = await request(baseUrl, '/api/categories', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Empty description',
+        baseHourlyRate: '8.00',
+        description: '  ',
+      },
+    });
+    assert.equal(emptyDescriptionCategory.status, 201);
+    assert.equal(emptyDescriptionCategory.body.data.category.description, null);
+
+    const addDescriptionToLegacy = await request(
+      baseUrl,
+      `/api/categories/${missingDescriptionCategory.body.data.category.id}`,
+      {
+        method: 'PATCH',
+        token: ownerToken,
+        body: { description: 'Added after category creation' },
+      },
+    );
+    assert.equal(addDescriptionToLegacy.status, 200);
+    assert.equal(
+      addDescriptionToLegacy.body.data.category.description,
+      'Added after category creation',
+    );
+
+    const employeeDescriptionUpdate = await request(
+      baseUrl,
+      `/api/categories/${category.id}`,
+      {
+        method: 'PATCH',
+        token: employeeToken,
+        body: { description: 'Not allowed' },
+      },
+    );
+    assert.equal(employeeDescriptionUpdate.status, 403);
 
     const invalidCategoryUpdate = await request(
       baseUrl,

@@ -18,7 +18,7 @@ const testFiles = selectedTests.length
 
 const result = spawnSync(
   process.execPath,
-  ['--test', ...testFiles],
+  ['--test', '--test-concurrency=1', ...testFiles],
   { stdio: 'inherit', env: process.env },
 );
 

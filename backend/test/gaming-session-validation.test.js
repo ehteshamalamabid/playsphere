@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   validateActiveSessionFilters,
+  validateCompletedSessionFilters,
   validateEstimateUpdate,
   validateSessionHistoryFilters,
   validateSessionStart,
@@ -25,14 +26,20 @@ test('session start validates registered, guest, and reservation identities', ()
     }).customerId,
     'customer-1',
   );
-  assert.equal(
+  assert.deepEqual(
     validateSessionStart({
       stationId: 'station-1',
       guestName: ' Guest ',
-      guestContact: ' phone ',
+      guestContact: ' 01712-345678 ',
       estimatedEndAt: estimate,
-    }).guestName,
-    'Guest',
+    }),
+    {
+      stationId: 'station-1',
+      estimatedEndAt: new Date(estimate),
+      guestName: 'Guest',
+      guestContact: '01712-345678',
+      guestContactNormalized: '8801712345678',
+    },
   );
   assert.equal(
     validateSessionStart({
@@ -88,6 +95,32 @@ test('estimate updates and history filters validate UTC timestamps and IDs', () 
   );
   assert.deepEqual(validateActiveSessionFilters({ stationId: 'station-1' }), {
     stationId: 'station-1',
+  });
+
+  test('completed-session filters validate cafe-local dates, search, and bounded pagination', () => {
+    const filters = validateCompletedSessionFilters({
+      search: '  Guest  ',
+      fromDate: '2026-03-10',
+      toDate: '2026-03-10',
+      page: '2',
+      pageSize: '10',
+    });
+    assert.equal(filters.page, 2);
+    assert.equal(filters.pageSize, 10);
+    assert.deepEqual(filters.where.endAt, {
+      gte: new Date('2026-03-09T18:00:00.000Z'),
+      lt: new Date('2026-03-10T18:00:00.000Z'),
+    });
+    assert.equal(filters.where.OR[0].guestName.contains, 'Guest');
+    assert.equal(filters.where.OR[1].customer.is.name.contains, 'Guest');
+
+    assertBadRequest(() => validateCompletedSessionFilters({ fromDate: '2026-02-30' }));
+    assertBadRequest(() => validateCompletedSessionFilters({ page: '0' }));
+    assertBadRequest(() => validateCompletedSessionFilters({ pageSize: '51' }));
+    assertBadRequest(() => validateCompletedSessionFilters({
+      fromDate: '2026-03-11',
+      toDate: '2026-03-10',
+    }));
   });
   assert.deepEqual(
     validateSessionHistoryFilters({

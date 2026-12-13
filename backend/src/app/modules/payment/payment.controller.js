@@ -1,7 +1,11 @@
 export function createPaymentController(paymentService) {
   return {
     createHold: async (req, res) => {
-      const hold = await paymentService.createHold(req.user, req.validatedBody);
+      const hold = await paymentService.createHold(
+        req.user,
+        req.validatedBody,
+        { requestKey: req.bookingRequestKey },
+      );
       res.status(201).json({ status: 'success', data: { hold } });
     },
     getHold: async (req, res) => {
@@ -19,6 +23,13 @@ export function createPaymentController(paymentService) {
     manual: async (req, res) => {
       const payment = await paymentService.recordManualPayment(req.user, req.validatedBody);
       res.status(201).json({ status: 'success', data: { payment } });
+    },
+    customerLookup: async (req, res) => {
+      const records = await paymentService.lookupCustomerPayments(
+        req.user,
+        req.validatedBody,
+      );
+      res.status(200).json({ status: 'success', data: { records } });
     },
     submitHoldPayment: async (req, res) => {
       const payment = await paymentService.submitHoldPayment(
@@ -92,6 +103,10 @@ export function createPaymentController(paymentService) {
     pending: async (req, res) => {
       const payments = await paymentService.pendingVerifications(req.user);
       res.status(200).json({ status: 'success', data: { payments } });
+    },
+    pendingCount: async (req, res) => {
+      const count = await paymentService.pendingVerificationCount(req.user);
+      res.status(200).json({ status: 'success', data: { count } });
     },
     expireHolds: async (req, res) => {
       const result = await paymentService.expireHolds();

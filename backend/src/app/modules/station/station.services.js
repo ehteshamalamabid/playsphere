@@ -1,6 +1,77 @@
 import { Prisma } from '@prisma/client';
 import { HttpError } from '../../utils/httpError.js';
 
+function presentStation(station) {
+  if (!station?.category) return station;
+  const { imageName, ...category } = station.category;
+  const updatedAt = category.updatedAt instanceof Date
+    ? category.updatedAt.getTime()
+    : Date.parse(category.updatedAt);
+  return {
+    ...station,
+    category: {
+      ...category,
+      imageUrl: imageName
+        ? `/api/categories/${encodeURIComponent(category.id)}/image?v=${updatedAt}`
+        : null,
+    },
+  };
+}
+
+function operationalSelect(includeReservations, now) {
+  if (!includeReservations) return { category: true };
+  return {
+    category: true,
+    sessions: {
+      where: { status: 'ACTIVE' },
+      select: { id: true },
+      take: 1,
+    },
+    reservations: {
+      where: {
+        status: 'CONFIRMED',
+        startAt: { lte: new Date(now.getTime() + 30 * 60 * 1000) },
+        endAt: { gt: now },
+      },
+      select: {
+        id: true,
+        startAt: true,
+        endAt: true,
+        customer: { select: { name: true } },
+        guestName: true,
+      },
+      orderBy: { startAt: 'asc' },
+      take: 1,
+    },
+  };
+}
+
+function presentOperationalStation(station, includeReservations) {
+  const { sessions = [], reservations = [], ...base } = station;
+  const reservation = reservations[0] ?? null;
+  const operationalStatus = station.status === 'IN_USE' || sessions.length
+    ? 'IN_USE'
+    : ['MAINTENANCE', 'INACTIVE'].includes(station.status)
+      ? station.status
+      : reservation
+        ? 'RESERVED'
+        : station.status;
+  return {
+    ...presentStation(base),
+    operationalStatus,
+    ...(includeReservations && reservation
+      ? {
+          upcomingReservation: {
+            id: reservation.id,
+            startAt: reservation.startAt,
+            endAt: reservation.endAt,
+            customerName: reservation.customer?.name ?? reservation.guestName ?? 'Guest',
+          },
+        }
+      : {}),
+  };
+}
+
 function isUniqueStationNumberError(error) {
   const target = error.meta?.target;
   return (
@@ -48,7 +119,7 @@ export function createStationService(prisma) {
     async createStation({ stationNumber, categoryId, hourlyRateOverride }) {
       await getActiveCategory(categoryId);
       try {
-        return await prisma.station.create({
+        const station = await prisma.station.create({
           data: {
             stationNumber,
             categoryId,
@@ -63,6 +134,7 @@ export function createStationService(prisma) {
           },
           include: { category: true },
         });
+        return presentStation(station);
       } catch (error) {
         if (isUniqueStationNumberError(error)) {
           throw new HttpError(409, 'A station with this station number already exists');
@@ -74,21 +146,39 @@ export function createStationService(prisma) {
       }
     },
 
-    async getStations(filters) {
-      return prisma.station.findMany({
+    async getStations(filters, actor) {
+      const includeReservations = ['OWNER', 'EMPLOYEE'].includes(actor?.role);
+      const now = new Date();
+      const stations = await prisma.station.findMany({
         where: filters,
+        include: operationalSelect(includeReservations, now),
+        orderBy: { stationNumber: 'asc' },
+      });
+      return stations.map((station) => presentOperationalStation(station, includeReservations));
+    },
+
+    async getPublicStations(categoryId) {
+      const stations = await prisma.station.findMany({
+        where: {
+          categoryId,
+          status: { in: ['AVAILABLE', 'IN_USE'] },
+          category: { isActive: true },
+        },
         include: { category: true },
         orderBy: { stationNumber: 'asc' },
       });
+      return stations.map(presentStation);
     },
 
-    async getStation(stationId) {
+    async getStation(stationId, actor) {
+      const includeReservations = ['OWNER', 'EMPLOYEE'].includes(actor?.role);
+      const now = new Date();
       const station = await prisma.station.findUnique({
         where: { id: stationId },
-        include: { category: true },
+        include: operationalSelect(includeReservations, now),
       });
       if (!station) throw new HttpError(404, 'Station not found');
-      return station;
+      return presentOperationalStation(station, includeReservations);
     },
 
     async updateStation(stationId, changes) {
@@ -101,11 +191,12 @@ export function createStationService(prisma) {
         data.hourlyRateOverride = new Prisma.Decimal(data.hourlyRateOverride);
       }
       try {
-        return await prisma.station.update({
+        const station = await prisma.station.update({
           where: { id: stationId },
           data,
           include: { category: true },
         });
+        return presentStation(station);
       } catch (error) {
         if (isUniqueStationNumberError(error)) {
           throw new HttpError(409, 'A station with this station number already exists');
@@ -123,7 +214,7 @@ export function createStationService(prisma) {
         throw new HttpError(409, 'IN_USE is managed by the gaming session workflow');
       }
       await ensureNoActiveSession(stationId);
-      return prisma.station.update({
+      const station = await prisma.station.update({
         where: { id: stationId },
         data: {
           status,
@@ -131,6 +222,7 @@ export function createStationService(prisma) {
         },
         include: { category: true },
       });
+      return presentStation(station);
     },
   };
 }

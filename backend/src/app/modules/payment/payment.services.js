@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { HttpError } from '../../utils/httpError.js';
 import { isTransactionConflict } from '../../utils/transactionErrors.js';
@@ -10,6 +11,8 @@ import {
   lockSessionRow,
 } from '../../lib/paymentLock.js';
 import { calculateReservationEstimatedCost } from '../reservation/reservation.pricing.js';
+import { assertWithinBusinessHours } from '../../lib/businessHours.js';
+import { calculateSessionAmounts } from '../gamingSession/gamingSession.billing.js';
 import {
   asDecimal,
   calculatePaymentSummary,
@@ -17,6 +20,48 @@ import {
 } from './payment.calculations.js';
 
 const holdDurationMs = 10 * 60 * 1000;
+const hashGuestToken = (token) => createHash('sha256').update(token).digest('hex');
+
+function guestTokenMatches(savedHash, token) {
+  if (typeof savedHash !== 'string' || typeof token !== 'string') return false;
+  const providedHash = Buffer.from(hashGuestToken(token), 'hex');
+  const expectedHash = Buffer.from(savedHash, 'hex');
+  return expectedHash.length === providedHash.length &&
+    timingSafeEqual(expectedHash, providedHash);
+}
+
+async function findRequestHold(transaction, input, actor, requestOptions) {
+  if (!requestOptions.requestKey) return null;
+  const previous = await transaction.reservationHold.findUnique({
+    where: { requestKey: requestOptions.requestKey },
+  });
+  if (!previous) return null;
+  const sameInterval = previous.stationId === input.stationId &&
+    previous.startAt.getTime() === input.startAt.getTime() &&
+    previous.endAt.getTime() === input.endAt.getTime();
+  let sameIdentity = false;
+  if (actor.role === 'GUEST') {
+    sameIdentity = previous.customerId === null &&
+      previous.guestName === input.guestName &&
+      previous.guestContact === input.guestContact &&
+      guestTokenMatches(previous.guestAccessTokenHash, requestOptions.accessToken);
+  } else if (actor.role === 'CUSTOMER') {
+    sameIdentity = previous.customerId === actor.id &&
+      previous.guestName === null &&
+      previous.guestContact === null;
+  } else {
+    sameIdentity = previous.createdById === actor.id &&
+      previous.customerId === (input.customerId ?? null) &&
+      previous.guestName === (input.guestName ?? null) &&
+      previous.guestContact === (input.guestContact ?? null);
+  }
+  const sameRequest = sameInterval && sameIdentity;
+  if (!sameRequest) {
+    throw new HttpError(409, 'This booking request key has already been used');
+  }
+  return previous;
+}
+
 const paymentSelect = {
   id: true,
   reservationId: true,
@@ -35,6 +80,22 @@ const paymentSelect = {
   verificationNote: true,
   createdAt: true,
   updatedAt: true,
+  hold: {
+    select: {
+      status: true,
+      expiresAt: true,
+      reservationId: true,
+    },
+  },
+};
+const pendingVerificationWhere = {
+  OR: [
+    { verificationStatus: 'PENDING' },
+    {
+      verificationStatus: 'LATE_MANUAL_HANDLING',
+      status: { not: 'REFUNDED' },
+    },
+  ],
 };
 
 function overlapWhere(stationId, startAt, endAt) {
@@ -66,10 +127,38 @@ function conflictFromPrisma(error) {
   throw error;
 }
 
+function amountToCents(value) {
+  const cents = asDecimal(value).mul(100);
+  if (!cents.isInteger()) throw new RangeError('Payment allocation must be a whole-cent amount');
+  return BigInt(cents.toFixed(0));
+}
+
+function centsToAmount(cents) {
+  return new Prisma.Decimal(cents.toString()).div(100).toDecimalPlaces(2);
+}
+
 function requireStaff(actor) {
   if (!['OWNER', 'EMPLOYEE'].includes(actor.role)) {
     throw new HttpError(403, 'You are not authorized');
   }
+}
+
+async function transactionPayments(prisma, clauses) {
+  if (clauses.length === 0) return [];
+  return prisma.payment.findMany({
+    where: {
+      OR: clauses,
+      verificationStatus: { in: ['PENDING', 'LATE_MANUAL_HANDLING'] },
+    },
+    select: {
+      id: true,
+      amount: true,
+      method: true,
+      reference: true,
+      verificationStatus: true,
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
 }
 
 export function createPaymentService(prisma) {
@@ -133,7 +222,22 @@ export function createPaymentService(prisma) {
           id: true,
           status: true,
           estimatedCost: true,
-          session: { select: { id: true, totalCharge: true, status: true } },
+          session: {
+            select: {
+              id: true,
+              reservationId: true,
+              totalCharge: true,
+              status: true,
+              startAt: true,
+              endAt: true,
+              estimatedEndAt: true,
+              appliedHourlyRate: true,
+              actualBillableBlocks: true,
+              estimatedBillableBlocks: true,
+              billableBlocks: true,
+              calculatedCharge: true,
+            },
+          },
         },
       });
       if (!reservation) throw new HttpError(404, 'Reservation not found');
@@ -146,6 +250,14 @@ export function createPaymentService(prisma) {
           reservationId: true,
           totalCharge: true,
           status: true,
+          startAt: true,
+          endAt: true,
+          estimatedEndAt: true,
+          appliedHourlyRate: true,
+          actualBillableBlocks: true,
+          estimatedBillableBlocks: true,
+          billableBlocks: true,
+          calculatedCharge: true,
           reservation: { select: { id: true, estimatedCost: true } },
         },
       });
@@ -153,7 +265,14 @@ export function createPaymentService(prisma) {
       reservation = session.reservation;
     }
     const total = session
-      ? session.totalCharge
+      ? session.status === 'ACTIVE'
+        ? calculateSessionAmounts(
+            session.startAt,
+            new Date(),
+            session.appliedHourlyRate,
+            session.estimatedEndAt,
+          ).totalCharge
+        : session.totalCharge
       : reservation?.estimatedCost;
     if (total === null || total === undefined) {
       throw new HttpError(409, 'The target has no calculated payable amount');
@@ -178,16 +297,68 @@ export function createPaymentService(prisma) {
   }
 
   async function targetRefunds(transaction, allocations) {
-    const paymentIds = [...new Set(
-      allocations
-        .filter((allocation) => allocation.payment?.verificationStatus === 'VERIFIED')
-        .map((allocation) => allocation.paymentId),
-    )];
+    const verifiedAllocations = allocations.filter(
+      (allocation) => allocation.payment?.verificationStatus === 'VERIFIED',
+    );
+    const paymentIds = [...new Set(verifiedAllocations.map((allocation) => allocation.paymentId))];
     if (paymentIds.length === 0) return [];
-    return transaction.paymentRefund.findMany({
-      where: { paymentId: { in: paymentIds }, status: 'PROCESSED' },
-      select: { amount: true, status: true },
-    });
+    const [refunds, allAllocations] = await Promise.all([
+      transaction.paymentRefund.findMany({
+        where: {
+          paymentId: { in: paymentIds },
+          status: 'PROCESSED',
+          payment: { verificationStatus: 'VERIFIED' },
+        },
+        select: { id: true, paymentId: true, amount: true, status: true },
+      }),
+      transaction.paymentAllocation.findMany({
+        where: {
+          paymentId: { in: paymentIds },
+          payment: { verificationStatus: 'VERIFIED' },
+        },
+        select: { id: true, paymentId: true, amount: true },
+        orderBy: { id: 'asc' },
+      }),
+    ]);
+    const allocationsByPayment = new Map();
+    for (const allocation of allAllocations) {
+      const paymentAllocations = allocationsByPayment.get(allocation.paymentId) || [];
+      paymentAllocations.push({
+        ...allocation,
+        cents: amountToCents(allocation.amount),
+      });
+      allocationsByPayment.set(allocation.paymentId, paymentAllocations);
+    }
+    const targetIds = new Set(verifiedAllocations.map((allocation) => allocation.id));
+    const targetRefunds = [];
+    for (const refund of refunds) {
+      const paymentAllocations = allocationsByPayment.get(refund.paymentId) || [];
+      const allocatedCents = paymentAllocations.reduce((sum, item) => sum + item.cents, 0n);
+      const refundCents = amountToCents(refund.amount);
+      if (refundCents > allocatedCents) {
+        throw new RangeError('A processed refund exceeds its verified payment allocations');
+      }
+      if (allocatedCents === 0n) continue;
+      const shares = paymentAllocations.map((item) => (
+        (refundCents * item.cents) / allocatedCents
+      ));
+      let remainingCents = refundCents - shares.reduce((sum, share) => sum + share, 0n);
+      for (let index = 0; remainingCents > 0n; index = (index + 1) % shares.length) {
+        shares[index] += 1n;
+        remainingCents -= 1n;
+      }
+      const targetCents = paymentAllocations.reduce(
+        (sum, item, index) => sum + (targetIds.has(item.id) ? shares[index] : 0n),
+        0n,
+      );
+      if (targetCents > 0n) {
+        targetRefunds.push({
+          amount: centsToAmount(targetCents),
+          status: refund.status,
+        });
+      }
+    }
+    return targetRefunds;
   }
 
   async function getSummary(transaction, targetInfo) {
@@ -238,7 +409,7 @@ export function createPaymentService(prisma) {
         paymentId: payment.id,
         reservationId: targetInfo.reservationId,
         sessionId: targetInfo.sessionId,
-        actorId: payment.verifiedById ?? payment.recordedById,
+        actorId: payment.verifiedById ?? payment.recordedById ?? null,
         action: 'ALLOCATED',
         details: `Allocated ${amount.toFixed(2)} BDT`,
       },
@@ -319,16 +490,34 @@ export function createPaymentService(prisma) {
       }));
     },
 
-    async createHold(actor, input) {
+    async createHold(actor, input, guestOptions = {}) {
       return execute(() => prisma.$transaction(async (transaction) => {
         await requireSchema(transaction);
+        const existing = await findRequestHold(transaction, input, actor, guestOptions);
+        if (existing) return existing;
         await lockStationRow(transaction, input.stationId);
+        const committedDuringLock = await findRequestHold(transaction, input, actor, guestOptions);
+        if (committedDuringLock) return committedDuringLock;
+        await assertWithinBusinessHours(transaction, input.startAt, input.endAt);
         const now = new Date();
         const station = await transaction.station.findUnique({
           where: { id: input.stationId },
           select: { id: true, status: true, categoryId: true, hourlyRateOverride: true },
         });
         if (!station) throw new HttpError(404, 'Station not found');
+        const expiredHolds = await transaction.reservationHold.findMany({
+          where: {
+            stationId: station.id,
+            status: 'ACTIVE',
+            expiresAt: { lte: now },
+          },
+          select: { id: true, createdById: true },
+        });
+        expiredHolds.sort((left, right) => left.id.localeCompare(right.id));
+        for (const expiredHold of expiredHolds) {
+          await lockHoldRow(transaction, expiredHold.id);
+          await expireHoldTransaction(transaction, expiredHold, expiredHold.createdById);
+        }
         if (station.status === 'MAINTENANCE' || station.status === 'INACTIVE') {
           throw new HttpError(409, 'Station is under maintenance or inactive');
         }
@@ -362,7 +551,7 @@ export function createPaymentService(prisma) {
           select: { id: true },
         })) throw new HttpError(409, 'Reservation overlaps an active payment hold');
 
-        const customerId = actor.role === 'CUSTOMER' ? actor.id : input.customerId ?? null;
+        const customerId = actor?.role === 'CUSTOMER' ? actor.id : input.customerId ?? null;
         if (customerId) {
           const customer = await transaction.user.findFirst({
             where: { id: customerId, role: 'CUSTOMER', status: 'ACTIVE' },
@@ -373,7 +562,7 @@ export function createPaymentService(prisma) {
         await lockStationCategoryRow(transaction, station.categoryId);
         const category = await transaction.stationCategory.findUnique({
           where: { id: station.categoryId },
-          select: { baseHourlyRate: true },
+          select: { baseHourlyRate: true, name: true },
         });
         if (!category) throw new HttpError(404, 'Station category not found');
         const rate = new Prisma.Decimal(
@@ -387,23 +576,67 @@ export function createPaymentService(prisma) {
           data: {
             stationId: station.id,
             customerId,
-            createdById: actor.id,
+            createdById: actor?.id ?? null,
+            requestKey: guestOptions.requestKey ?? null,
+            guestAccessTokenHash: guestOptions.accessToken
+              ? hashGuestToken(guestOptions.accessToken)
+              : null,
             startAt: input.startAt,
             endAt: input.endAt,
             hourlyRateSnapshot: rate,
             estimatedCost,
+            categoryNameSnapshot: category.name,
             advanceAmount: reservationAdvance(estimatedCost),
             status: 'ACTIVE',
             createdAt: now,
             expiresAt: new Date(now.getTime() + holdDurationMs),
             guestName: input.guestName ?? null,
             guestContact: input.guestContact ?? null,
+            guestContactNormalized: input.guestContactNormalized ?? null,
           },
         });
         return {
           ...hold,
           paymentInstructions: 'Send the advance using the selected payment method and submit its transaction reference before the hold expires.',
         };
+      }));
+    },
+
+    async createGuestHold(input, requestKey, accessToken) {
+      return this.createHold(
+        { id: null, role: 'GUEST' },
+        input,
+        { requestKey, accessToken },
+      );
+    },
+
+    async getGuestHold(holdId, accessToken) {
+      return execute(() => prisma.$transaction(async (transaction) => {
+        await requireSchema(transaction);
+        await lockHoldRow(transaction, holdId);
+        const hold = await transaction.reservationHold.findUnique({ where: { id: holdId } });
+        if (!hold || !guestTokenMatches(hold.guestAccessTokenHash, accessToken)) {
+          throw new HttpError(404, 'Reservation hold not found');
+        }
+        if (hold.status === 'ACTIVE' && hold.expiresAt.getTime() <= Date.now()) {
+          await expireHoldTransaction(transaction, hold, null);
+        }
+        return transaction.reservationHold.findUnique({
+          where: { id: hold.id },
+          select: {
+            id: true,
+            stationId: true,
+            startAt: true,
+            endAt: true,
+            hourlyRateSnapshot: true,
+            estimatedCost: true,
+            advanceAmount: true,
+            status: true,
+            expiresAt: true,
+            reservationId: true,
+            payments: { select: paymentSelect, orderBy: { createdAt: 'asc' } },
+          },
+        });
       }));
     },
 
@@ -417,7 +650,7 @@ export function createPaymentService(prisma) {
         const hold = await transaction.reservationHold.findFirst({ where });
         if (!hold) throw new HttpError(404, 'Reservation hold not found');
         if (hold.status === 'ACTIVE' && hold.expiresAt.getTime() <= Date.now()) {
-          await expireHoldTransaction(transaction, hold, hold.createdById);
+          await expireHoldTransaction(transaction, hold, hold.createdById ?? null);
         }
         return transaction.reservationHold.findUnique({
           where: { id: hold.id },
@@ -435,7 +668,7 @@ export function createPaymentService(prisma) {
       }));
     },
 
-    async submitHoldPayment(actor, holdId, input) {
+    async submitHoldPayment(actor, holdId, input, guestAccessToken) {
       if (input.method === 'CASH') {
         throw new HttpError(400, 'CASH payments must be recorded manually by staff');
       }
@@ -446,12 +679,15 @@ export function createPaymentService(prisma) {
         if (!hold) throw new HttpError(404, 'Reservation hold not found');
         const customerOwnsHold = actor.role === 'CUSTOMER' && hold.customerId === actor.id;
         const staffHandlesGuestHold = ['OWNER', 'EMPLOYEE'].includes(actor.role) && hold.customerId === null;
-        if (!customerOwnsHold && !staffHandlesGuestHold) {
+        const guestOwnsHold = actor.role === 'GUEST' &&
+          hold.customerId === null &&
+          guestTokenMatches(hold.guestAccessTokenHash, guestAccessToken);
+        if (!customerOwnsHold && !staffHandlesGuestHold && !guestOwnsHold) {
           throw new HttpError(404, 'Reservation hold not found');
         }
         const now = new Date();
         if (hold.status === 'ACTIVE' && hold.expiresAt.getTime() <= now.getTime()) {
-          await expireHoldTransaction(transaction, hold, actor.id);
+          await expireHoldTransaction(transaction, hold, actor.id ?? null);
         }
         const isLate = hold.status === 'EXPIRED' || hold.expiresAt.getTime() <= now.getTime();
         if (hold.status !== 'ACTIVE' && !isLate) {
@@ -469,7 +705,7 @@ export function createPaymentService(prisma) {
         const payment = await transaction.payment.create({
           data: {
             holdId: hold.id,
-            recordedById: actor.id,
+            recordedById: actor.id ?? null,
             amount: hold.advanceAmount,
             method: input.method,
             kind: 'ADVANCE',
@@ -484,7 +720,7 @@ export function createPaymentService(prisma) {
           data: {
             paymentId: payment.id,
             holdId: hold.id,
-            actorId: actor.id,
+            actorId: actor.id ?? null,
             action: isLate ? 'MANUAL_HANDLING' : 'SUBMITTED',
             details: isLate
               ? 'Late payment preserved; staff must refund or apply it with customer consent'
@@ -564,9 +800,11 @@ export function createPaymentService(prisma) {
             endAt: hold.endAt,
             hourlyRateSnapshot: hold.hourlyRateSnapshot,
             estimatedCost: hold.estimatedCost,
+            categoryNameSnapshot: hold.categoryNameSnapshot,
             status: 'CONFIRMED',
             guestName: hold.guestName,
             guestContact: hold.guestContact,
+            guestContactNormalized: hold.guestContactNormalized,
           },
         });
         const attached = await transaction.payment.updateMany({
@@ -788,10 +1026,30 @@ export function createPaymentService(prisma) {
       requireStaff(actor);
       return execute(() => prisma.$transaction(async (transaction) => {
         await requireSchema(transaction);
+        if (input.requestKey) {
+          const previous = await transaction.payment.findUnique({
+            where: { requestKey: input.requestKey },
+          });
+          if (previous) {
+            const sameTarget = input.sessionId
+              ? previous.sessionId === input.sessionId
+              : previous.reservationId === input.reservationId;
+            if (!sameTarget || previous.method !== input.method ||
+                !asDecimal(previous.amount).equals(input.amount) ||
+                previous.reference !== (input.reference ?? null)) {
+              throw new HttpError(409, 'Payment request key was already used for a different payment');
+            }
+            return previous;
+          }
+        }
         const target = await lockTarget(transaction, input);
         const targetInfo = await loadTarget(transaction, target);
-        if (!targetInfo.session || targetInfo.session.status !== 'COMPLETED') {
-          throw new HttpError(409, 'Manual session payments can only be recorded after completion');
+        if (targetInfo.session) {
+          if (!['ACTIVE', 'COMPLETED'].includes(targetInfo.session.status)) {
+            throw new HttpError(409, 'Payment is not available for this gaming session');
+          }
+        } else if (targetInfo.reservation?.status !== 'CONFIRMED') {
+          throw new HttpError(409, 'Manual reservation payments require a confirmed reservation');
         }
         const summary = await getSummary(transaction, targetInfo);
         const amount = asDecimal(input.amount);
@@ -810,12 +1068,15 @@ export function createPaymentService(prisma) {
             verifiedById: actor.id,
             amount,
             method: input.method,
-            kind: targetInfo.session.reservationId ? 'FINAL' : 'WALK_IN',
+            kind: targetInfo.reservationId || targetInfo.session?.reservationId
+              ? 'FINAL'
+              : 'WALK_IN',
             status: 'PAID',
             verificationStatus: 'VERIFIED',
             paidAt: now,
             verifiedAt: now,
             reference: input.reference ?? null,
+            requestKey: input.requestKey ?? null,
           },
         });
         const allocationResult = await allocatePayment(transaction, payment, allocationTarget);
@@ -1056,15 +1317,269 @@ export function createPaymentService(prisma) {
         await requireSchema(transaction);
         const targetInfo = await loadTarget(transaction, target);
         const summary = await getSummary(transaction, targetInfo);
+        const netPaid = summary.allocated.sub(summary.refunded);
+        const session = targetInfo.session;
+        const billing = session
+          ? {
+              policy: session.billableBlocks === null ? 'HISTORICAL' : '30_MINUTE_BLOCKS',
+              appliedHourlyRate: session.appliedHourlyRate,
+              startAt: session.startAt,
+              actualEndAt: session.endAt,
+              estimatedEndAt: session.estimatedEndAt,
+              actualBlocks: session.actualBillableBlocks,
+              estimatedBlocks: session.estimatedBillableBlocks,
+              billableBlocks: session.billableBlocks,
+              chargeBasis: session.estimatedBillableBlocks !== null &&
+                session.estimatedBillableBlocks > session.actualBillableBlocks
+                ? 'ESTIMATED'
+                : 'ACTUAL',
+              calculatedCharge: session.calculatedCharge,
+              finalAmount: session.totalCharge,
+            }
+          : null;
         return {
           reservationId: targetInfo.reservationId,
           sessionId: targetInfo.sessionId,
+          totalRequired: targetInfo.total.toFixed(2),
+          amountPaid: netPaid.greaterThan(0) ? netPaid.toFixed(2) : '0.00',
+          refunded: summary.refunded.toFixed(2),
           outstanding: ['CANCELLED', 'NO_SHOW'].includes(targetInfo.reservation?.status)
             ? '0.00'
             : summary.outstanding.toFixed(2),
           paymentStatus: summary.status,
+          billing,
         };
       });
+    },
+
+    async lookupCustomerPayments(actor, identity) {
+      requireStaff(actor);
+      await requireSchema(prisma);
+      const guestWhere = identity.type === 'guest'
+        ? {
+            guestName: { equals: identity.guestName, mode: 'insensitive' },
+            ...(identity.guestContactNormalized
+              ? { guestContactNormalized: identity.guestContactNormalized }
+              : {}),
+            customerId: null,
+          }
+        : null;
+      const [reservations, sessions, holds] = await Promise.all([
+        prisma.reservation.findMany({
+          where: identity.type === 'registered'
+            ? {
+                customerId: identity.customerId,
+                status: 'CONFIRMED',
+              }
+            : {
+                ...guestWhere,
+                id: { in: identity.reservationIds },
+                status: 'CONFIRMED',
+              },
+          select: {
+            id: true,
+            customerId: true,
+            guestName: true,
+            guestContact: true,
+            stationId: true,
+            startAt: true,
+            endAt: true,
+            estimatedCost: true,
+            categoryNameSnapshot: true,
+            status: true,
+            session: { select: { id: true, status: true } },
+            station: {
+              select: {
+                stationNumber: true,
+                category: { select: { name: true } },
+              },
+            },
+            hold: { select: { id: true } },
+          },
+          orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
+          take: 50,
+        }),
+        prisma.gamingSession.findMany({
+          where: identity.type === 'registered'
+            ? {
+                customerId: identity.customerId,
+                status: { in: ['ACTIVE', 'COMPLETED'] },
+              }
+            : {
+                ...guestWhere,
+                id: { in: identity.sessionIds },
+                status: { in: ['ACTIVE', 'COMPLETED'] },
+              },
+          select: {
+            id: true,
+            customerId: true,
+            guestName: true,
+            guestContact: true,
+            reservationId: true,
+            stationId: true,
+            startAt: true,
+            endAt: true,
+            totalCharge: true,
+            status: true,
+            categoryNameSnapshot: true,
+            reservation: {
+              select: {
+                id: true,
+                hold: { select: { id: true } },
+              },
+            },
+            station: {
+              select: {
+                stationNumber: true,
+                category: { select: { name: true } },
+              },
+            },
+          },
+          orderBy: [{ startAt: 'desc' }, { id: 'desc' }],
+          take: 50,
+        }),
+        prisma.reservationHold.findMany({
+          where: identity.type === 'registered'
+            ? {
+                customerId: identity.customerId,
+                status: { in: ['ACTIVE', 'EXPIRED'] },
+              }
+            : {
+                ...guestWhere,
+                id: { in: identity.holdIds },
+                status: { in: ['ACTIVE', 'EXPIRED'] },
+              },
+          select: {
+            id: true,
+            guestName: true,
+            guestContact: true,
+            stationId: true,
+            startAt: true,
+            endAt: true,
+            advanceAmount: true,
+            estimatedCost: true,
+            categoryNameSnapshot: true,
+            status: true,
+            expiresAt: true,
+            reservationId: true,
+            payments: {
+              select: {
+                id: true,
+                amount: true,
+                method: true,
+                reference: true,
+                verificationStatus: true,
+              },
+            },
+            station: {
+              select: {
+                stationNumber: true,
+                category: { select: { name: true } },
+              },
+            },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 50,
+        }),
+      ]);
+
+      const records = [];
+      const customer = identity.type === 'registered'
+        ? await prisma.user.findFirst({
+            where: { id: identity.customerId, role: 'CUSTOMER' },
+            select: { name: true },
+          })
+        : null;
+      const sessionReservationIds = new Set(
+        sessions.map((session) => session.reservationId).filter(Boolean),
+      );
+      for (const reservation of reservations) {
+        if (reservation.session || sessionReservationIds.has(reservation.id)) continue;
+        const balance = await this.outstanding(actor, { reservationId: reservation.id });
+        const pendingPayments = await transactionPayments(prisma, [
+          { reservationId: reservation.id },
+          ...(reservation.hold ? [{ holdId: reservation.hold.id }] : []),
+        ]);
+        if (balance.outstanding === '0.00' && pendingPayments.length === 0) continue;
+        records.push({
+          type: 'reservation',
+          targetId: reservation.id,
+          customerName: reservation.guestName ?? customer?.name ?? null,
+          station: reservation.station?.stationNumber ?? '',
+          category: reservation.categoryNameSnapshot ??
+            reservation.station?.category?.name ?? '',
+          startAt: reservation.startAt,
+          endAt: reservation.endAt,
+          totalAmount: balance.totalRequired,
+          alreadyPaid: balance.amountPaid,
+          outstanding: balance.outstanding,
+          paymentStatus: balance.paymentStatus,
+          pendingVerification: pendingPayments.length > 0,
+          pendingPayments,
+          reservationStatus: reservation.status,
+        });
+      }
+      for (const session of sessions) {
+        const balance = await this.outstanding(actor, { sessionId: session.id });
+        const pendingPayments = await transactionPayments(prisma, [
+          { sessionId: session.id },
+          ...(session.reservationId ? [{ reservationId: session.reservationId }] : []),
+          ...(session.reservation?.hold ? [{ holdId: session.reservation.hold.id }] : []),
+        ]);
+        if (balance.outstanding === '0.00' && pendingPayments.length === 0) continue;
+        records.push({
+          type: 'session',
+          targetId: session.id,
+          customerName: session.guestName ?? customer?.name ?? null,
+          station: session.station?.stationNumber ?? '',
+          category: session.categoryNameSnapshot ??
+            session.station?.category?.name ?? '',
+          startAt: session.startAt,
+          endAt: session.endAt,
+          totalAmount: balance.totalRequired,
+          alreadyPaid: balance.amountPaid,
+          outstanding: balance.outstanding,
+          paymentStatus: balance.paymentStatus,
+          pendingVerification: pendingPayments.length > 0,
+          pendingPayments,
+          sessionStatus: session.status,
+        });
+      }
+      for (const hold of holds) {
+        const pendingPayments = hold.payments.filter((payment) => (
+          ['PENDING', 'LATE_MANUAL_HANDLING'].includes(payment.verificationStatus)
+        ));
+        if (pendingPayments.length === 0) continue;
+        records.push({
+          type: 'hold',
+          targetId: hold.id,
+          customerName: hold.guestName ?? null,
+          station: hold.station?.stationNumber ?? '',
+          category: hold.categoryNameSnapshot ?? hold.station?.category?.name ?? '',
+          startAt: hold.startAt,
+          endAt: hold.endAt,
+          totalAmount: hold.estimatedCost.toFixed(2),
+          alreadyPaid: '0.00',
+          outstanding: hold.advanceAmount.toFixed(2),
+          paymentStatus: hold.status,
+          pendingVerification: true,
+          pendingPayments,
+          reservationStatus: hold.status,
+          expiresAt: hold.expiresAt,
+        });
+      }
+      return records.sort((left, right) => (
+        new Date(right.startAt).getTime() - new Date(left.startAt).getTime()
+      ));
+    },
+
+    async getSessionBalanceSummaries(actor, sessions) {
+      requireStaff(actor);
+      const entries = await Promise.all(sessions.map(async (session) => {
+        const balance = await this.outstanding(actor, { sessionId: session.id });
+        return [session.id, balance];
+      }));
+      return Object.fromEntries(entries);
     },
 
     async refundHistory(actor) {
@@ -1078,9 +1593,15 @@ export function createPaymentService(prisma) {
     async pendingVerifications(actor) {
       requireStaff(actor);
       return prisma.payment.findMany({
-        where: { verificationStatus: { in: ['PENDING', 'LATE_MANUAL_HANDLING'] } },
+        where: pendingVerificationWhere,
         select: paymentSelect,
         orderBy: { createdAt: 'asc' },
+      });
+    },
+    async pendingVerificationCount(actor) {
+      requireStaff(actor);
+      return prisma.payment.count({
+        where: pendingVerificationWhere,
       });
     },
   };

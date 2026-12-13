@@ -84,7 +84,11 @@ Suggested logical layers:
 - Protected endpoints verify the token and the user's active account status.
 - Role checks are applied server-side.
 - Owner, Employee, and Customer are the primary roles.
-- Guest customers are represented in employee-operated service workflows, not as a fourth required login role.
+- Guests do not need an account to browse public categories, check availability,
+  or reserve. Guest holds use a high-entropy access token whose hash is stored;
+  guest identity and payment history are never exposed by public browsing APIs.
+- Staff-entered guest workflows remain Owner/Employee-authorized and do not
+  create a guest User account.
 
 Token lifetime, refresh-token strategy, token transport, and account recovery are not specified by the PRD and require implementation/security decisions.
 
@@ -100,11 +104,12 @@ Token lifetime, refresh-token strategy, token transport, and account recovery ar
 | Module | Main responsibilities | Primary roles |
 |---|---|---|
 | Identity & users | Customer registration/login, account status, employee account management | All; employee management Owner |
+| Customer lookup | Staff-only registered-customer email/contact search and guest identity search | Employee, Owner |
 | Categories & stations | Category CRUD, base hourly rate, station registration, status, station override | Owner; employees as permitted |
-| Reservations | Customer bookings, employee-managed bookings, availability/conflict checks, cancellation workflow | Customer, Employee, Owner |
-| Gaming sessions | Start/end session, duration and charge calculation, session history | Employee, Owner |
-| Payments | Record payments, payment status/history, transaction review | Employee, Owner; customer own records where available |
-| Dashboard & reports | Station counts, active sessions, upcoming reservations, revenue period summary | Owner; historical records to authorized users |
+| Reservations | Public category/availability browsing, account and guest holds, overlap checks, cancellation workflow, operating-hours validation | Public visitor, Customer, Employee, Owner |
+| Gaming sessions | Start/end session, 30-minute block billing, completed-session history and balances | Employee, Owner |
+| Payments | Record/verify payments, payment status/history, allocations, refunds, transaction review | Employee, Owner; customers see only their own records |
+| Dashboard & reports | Station counts and derived RESERVED status, active/completed sessions, upcoming reservations, category revenue | Owner; operational records to authorized staff |
 
 ## 5. Core data relationships
 
@@ -126,17 +131,22 @@ This is a conceptual relationship view. The exact guest representation and wheth
 ## 6. Critical business workflows
 
 ### 6.1 Reservation creation
-1. Authenticate customer or authorized employee.
-2. Validate requested station, start/end date-time, and customer/guest details.
-3. Confirm station exists, is eligible, and is not inactive or under maintenance.
-4. Check for overlapping confirmed reservations for the same station.
-5. Check current active session/operational constraints as applicable.
-6. Create reservation using a database transaction and appropriate concurrency protection.
-7. Return the resulting reservation status.
+1. Let visitors browse active category cards, prices, stations, and availability without logging in.
+2. Require café-local operating hours to be configured before accepting a booking; validate the full interval in `Asia/Dhaka`.
+3. Select either an authenticated customer account or a guest identity with required name and contact details.
+4. Confirm the station is active and eligible; reject maintenance/inactive stations and overlapping eligible reservations.
+5. Create a ten-minute hold using the station-row lock and idempotency key. A guest hold stores no Customer/User ID and is accessible only through a token hash.
+6. Require the 30% locked-price advance and staff verification before confirming the reservation.
+7. Keep public responses limited to booking data; do not expose guest details, other bookings, or payment history.
 
-**Integrity requirement:** BR-06 prohibits overlapping confirmed reservations for the same station and period. A simple UI availability check is insufficient because two requests can race. Enforce conflict prevention in the service/database transaction strategy.
+**Integrity requirement:** confirmed reservations and active holds must not overlap for the same station. Availability reads are advisory; enforce the half-open interval conflict rule inside the station-locked transaction for both account and guest bookings. Cancelled and `NO_SHOW` reservations no longer block a slot.
 
-Reservation status values and cancellation policy are not enumerated in the PRD; define them only after policy validation.
+Staff-facing station status is derived rather than persisted: an active gaming
+session has priority as `IN_USE`; otherwise a confirmed reservation is shown
+as `RESERVED` from 30 minutes before its scheduled start through its actual
+reserved interval. The early display window does not change the reservation
+interval or availability rule. Staff may mark a reservation `NO_SHOW` only
+after its scheduled start and only if no session has started.
 
 ### 6.2 Start a gaming session
 1. Authenticate an authorized employee (or owner).
@@ -152,12 +162,20 @@ Reservation status values and cancellation policy are not enumerated in the PRD;
 2. Record end timestamp.
 3. Calculate duration.
 4. Resolve applicable rate (station override when applicable, otherwise category base rate).
-5. Calculate charge using the café's confirmed billing/rounding policy.
+5. Calculate billable 30-minute blocks using the saved hourly-rate snapshot; round partial blocks up and floor the final total to a lower multiple of BDT 5.
 6. Store final duration/charge and completion state.
 7. Reconcile station status with remaining active reservations and maintenance state.
 8. Make the completed session available in history.
 
-The PRD does not specify rounding, minimum billable duration, or whether price is snapshotted at session start. These decisions must be validated. Persisting the applied rate and final charge is recommended to preserve historical accuracy.
+When an estimated end exists, compare its block count with the actual/current end block and use the larger for the projected amount. Completed historical charges remain unchanged. Completing a session remains committed even if the follow-up payment screen fails to load.
+
+Session completion returns the saved session identity to the frontend, which
+opens payment collection for that exact session. The payment view gets the
+backend-computed final charge, linked reservation advance/previous allocations,
+and outstanding amount; it uses an idempotency key and does not undo session
+completion if payment collection fails. Completed sessions are listed
+separately from active sessions with server-side name/date filters and
+pagination.
 
 ### 6.4 Record a payment
 1. Authenticate authorized employee or owner.
@@ -195,14 +213,30 @@ The PRD requires REST APIs but does not prescribe paths or payload shapes. The f
 |---|---|
 | `/api/auth` | Customer registration and login |
 | `/api/users` | Own account; owner employee management |
-| `/api/categories` | List categories; owner category management |
+| `/api/customers/search` | Staff-only registered-customer and guest lookup; never public |
+| `/api/categories` | List categories; Owner category management and image upload/removal |
 | `/api/stations` | List availability; authorized station management |
 | `/api/reservations` | Customer booking, own bookings, operational management |
+| `/api/public` | Public category/station/availability reads and token-protected guest holds |
+| `/api/business-hours` | Owner-only operating-hours read/update |
 | `/api/sessions` | Start, complete, list/history |
 | `/api/payments` | Record and review payment records |
 | `/api/dashboard` | Owner operational and revenue summaries |
+| `/api/reports/sales` | Owner-only daily, weekly, or monthly verified-allocation and processed-refund aggregates, including net revenue by saved category attribution |
 
 Use HTTP status codes consistently, validate request bodies/parameters, and return actionable but non-sensitive error messages. Exact response envelopes, pagination, filtering, and versioning remain implementation choices.
+
+The implemented sales endpoint returns only time buckets and BDT totals. It
+counts verified payment allocations once at verification time and subtracts
+processed refunds at processing time, using Asia/Dhaka reporting boundaries.
+This is an operational collections summary, not an authoritative accounting
+report.
+
+The Owner category-revenue chart attributes verified allocations to the
+category snapshot saved on the reservation/session and subtracts processed
+refunds proportionally. Pending or unverified payments are excluded. Employee
+navigation's payment-verification indicator is based on unresolved submitted
+references, not ordinary unpaid balances.
 
 ## 9. Reliability, security, and operations
 
@@ -233,12 +267,47 @@ Use environment-specific configuration and secure database credentials. Hosting 
 |---|---|
 | JWT storage and refresh strategy | Not specified by PRD; security-sensitive |
 | Employee permission granularity | PRD says “as permitted” without a permission catalogue |
-| Reservation status lifecycle | Status is required but exact values are not listed |
-| Booking duration limits | Explicitly listed for validation |
-| Billing rounding/minimum duration | Explicitly listed for validation |
-| Guest identity fields and retention | Explicitly listed for validation |
 | API payloads, pagination, versioning | Not prescribed |
 | Hosting, backups, monitoring | Provider and operational policy not prescribed |
 
 ## 12. Traceability
 This architecture supports PRD sections 4–10 and 13–16, especially FR-01–FR-34, BR-01–BR-12, the three core workflows, the stated stack, and the functional/API/database/security acceptance criteria.
+
+## 13. Current delivery and database status
+
+The coordinated booking, staff operations, billing, payments, and reporting
+features described above are implemented in the current source tree. The
+additive migration `20261203104100_business_hours_guest_booking_session_billing`
+and the existing category-image and category-description migrations have not
+been applied in this task. Prisma validation/client generation, 52 backend
+non-database tests, 29 frontend tests, and the frontend production build passed
+on 2026-12-03. Database-backed integration tests were not run because the
+required `TEST_DATABASE_URL` and `TEST_DATABASE_HOST` were unavailable; no
+database was connected to or modified. `backend/prisma.config.ts` obtains the
+Prisma datasource from `DATABASE_URL`; test execution has a separate exact
+database-name and host safety guard.
+
+## 14. Customer discovery and operational workflows
+
+Registered customers may store a nullable contact number, normalized on
+registration/profile update. OWNER/EMPLOYEE-only search trims input, compares
+email case-insensitively, and matches canonical or legacy Bangladesh phone
+formats (national leading zero, local digits, or `+880`). Public APIs do not
+expose customer or guest lookup. Guest results group saved reservation, hold,
+and active/completed session data by recorded identity without creating guest
+accounts.
+
+The shared frontend search control uses a non-submit button and intercepts
+Enter, so it remains safe inside an enclosing reservation/session form and
+does not navigate or refresh the page. Search requests are de-duplicated and
+render loading, error, empty, and multiple-result states. Staff select an
+identity and eligible reservation instead of typing internal IDs. Payment
+lookup returns relevant reservations/sessions and backend-calculated balances;
+the browser never calculates payment amounts or allocations. Reservation
+eligibility is revalidated by the session service, including confirmed status,
+expiry, station match, and absence of an already-linked session. The automatic
+session-completion payment handoff remains linked to the completed session.
+Guest hold request keys and payment-reference uniqueness protect retries from
+creating duplicate holds or payments. The additive
+`20261203162500_add_customer_contact_lookup` migration is pending and was not
+applied to the main database.

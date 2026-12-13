@@ -5,6 +5,7 @@ import {
   validateReservationCreate,
   validateReservationFilters,
 } from '../src/app/modules/reservation/reservation.validations.js';
+import { createReservationService } from '../src/app/modules/reservation/reservation.services.js';
 
 function slot(durationMinutes, startAt = new Date(Date.now() + 60 * 60 * 1000)) {
   return {
@@ -37,11 +38,12 @@ test('reservation validation enforces identity, UTC offsets, status and duration
   );
 
   const guestReservation = validateReservationCreate(
-    { ...slot(300), guestName: ' Guest ', guestContact: ' Contact ' },
+    { ...slot(300), guestName: ' Guest ', guestContact: ' +880 1712-345678 ' },
     'EMPLOYEE',
   );
   assert.equal(guestReservation.guestName, 'Guest');
-  assert.equal(guestReservation.guestContact, 'Contact');
+  assert.equal(guestReservation.guestContact, '+880 1712-345678');
+  assert.equal(guestReservation.guestContactNormalized, '8801712345678');
   assert.equal('customerId' in guestReservation, false);
 
   const registeredReservation = validateReservationCreate(
@@ -123,6 +125,82 @@ test('reservation validation enforces identity, UTC offsets, status and duration
   }
   assert.throws(() => validateReservationFilters({ status: 'PENDING' }), {
     statusCode: 400,
+  });
+
+  test('availability permits adjacent bookings and rejects partial or contained overlaps', async () => {
+    const reservations = [
+      {
+        id: 'confirmed',
+        stationId: 'station-1',
+        status: 'CONFIRMED',
+        startAt: new Date('2030-01-01T04:00:00.000Z'),
+        endAt: new Date('2030-01-01T05:00:00.000Z'),
+      },
+      {
+        id: 'cancelled',
+        stationId: 'station-1',
+        status: 'CANCELLED',
+        startAt: new Date('2030-01-01T05:00:00.000Z'),
+        endAt: new Date('2030-01-01T06:00:00.000Z'),
+      },
+      {
+        id: 'no-show',
+        stationId: 'station-1',
+        status: 'NO_SHOW',
+        startAt: new Date('2030-01-01T06:00:00.000Z'),
+        endAt: new Date('2030-01-01T07:00:00.000Z'),
+      },
+    ];
+    const prisma = {
+      $transaction: (callback) => callback(prisma),
+      async $queryRaw() {
+        return [{ ready: true }];
+      },
+      businessHours: {
+        async findUnique() {
+          return { opensAt: '00:00', closesAt: '23:59' };
+        },
+      },
+      station: {
+        async findUnique() {
+          return { id: 'station-1', status: 'AVAILABLE' };
+        },
+      },
+      reservation: {
+        async findFirst({ where }) {
+          assert.equal(where.status, 'CONFIRMED');
+          return reservations.find((reservation) =>
+            reservation.stationId === where.stationId &&
+            reservation.status === where.status &&
+            reservation.startAt < where.startAt.lt &&
+            reservation.endAt > where.endAt.gt,
+          ) ?? null;
+        },
+      },
+      reservationHold: {
+        async findFirst() {
+          return null;
+        },
+      },
+    };
+    const service = createReservationService(prisma, {});
+    const availability = (startAt, endAt) => service.checkAvailability({
+      stationId: 'station-1',
+      startAt: new Date(startAt),
+      endAt: new Date(endAt),
+    });
+
+    assert.deepEqual(await availability('2030-01-01T05:00:00Z', '2030-01-01T06:00:00Z'), {
+      available: true,
+    });
+    assert.deepEqual(await availability('2030-01-01T04:30:00Z', '2030-01-01T05:30:00Z'), {
+      available: false,
+      reason: 'RESERVATION_CONFLICT',
+    });
+    assert.deepEqual(await availability('2030-01-01T04:15:00Z', '2030-01-01T04:45:00Z'), {
+      available: false,
+      reason: 'RESERVATION_CONFLICT',
+    });
   });
   assert.equal(
     validateAvailabilityQuery({

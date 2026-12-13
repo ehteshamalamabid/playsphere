@@ -2,6 +2,7 @@ model User {
   id            String        @id @default(cuid())
   name          String
   email         String        @unique
+  contactNumber String?       @db.VarChar(15)
   passwordHash  String
   role          UserRole
   status        AccountStatus @default(ACTIVE)
@@ -22,4 +23,5 @@ model User {
   paymentActions         PaymentAction[] @relation("PaymentActionActor")
 
   @@index([role, status])
+  @@index([contactNumber])
 }

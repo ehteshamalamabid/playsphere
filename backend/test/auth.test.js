@@ -133,6 +133,44 @@ test('authentication, protected routes, roles, and employee lifecycle', async ()
       },
     });
     assert.equal(publicRoleAttempt.status, 400);
+    assert.equal(
+      publicRoleAttempt.body.message,
+      'Public registration cannot assign a user role',
+    );
+
+    const employeeRoleAttempt = await request(baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Attempt',
+        email: 'employee-role-attempt@example.test',
+        password: 'secure-password-1',
+        role: 'EMPLOYEE',
+      },
+    });
+    assert.equal(employeeRoleAttempt.status, 400);
+
+    const invalidRegistrationBodies = [
+      { name: '', email: 'invalid@example.test', password: 'secure-password-1' },
+      { name: 'Valid Name', email: 'invalid-email', password: 'secure-password-1' },
+      { name: 'Valid Name', email: 'valid@example.test', password: 'short' },
+      {
+        name: 'x'.repeat(101),
+        email: 'valid@example.test',
+        password: 'secure-password-1',
+      },
+      {
+        name: 'Valid Name',
+        email: 'valid@example.test',
+        password: 'x'.repeat(73),
+      },
+    ];
+    for (const body of invalidRegistrationBodies) {
+      const invalidRegistration = await request(baseUrl, '/api/auth/register', {
+        method: 'POST',
+        body,
+      });
+      assert.equal(invalidRegistration.status, 400);
+    }
 
     const registration = await request(baseUrl, '/api/auth/register', {
       method: 'POST',
@@ -149,6 +187,24 @@ test('authentication, protected routes, roles, and employee lifecycle', async ()
     const storedCustomer = prisma.users.find((user) => user.email === 'customer@example.test');
     assert.notEqual(storedCustomer.passwordHash, 'secure-password-1');
     assert.equal(await verifyPassword('secure-password-1', storedCustomer.passwordHash), true);
+
+    const duplicateRegistration = await request(baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Duplicate Customer',
+        email: ' CUSTOMER@EXAMPLE.TEST ',
+        password: 'secure-password-2',
+      },
+    });
+    assert.equal(duplicateRegistration.status, 409);
+    assert.equal(
+      duplicateRegistration.body.message,
+      'An account with this email already exists',
+    );
+    assert.equal(
+      prisma.users.filter((user) => user.email === 'customer@example.test').length,
+      1,
+    );
 
     const login = await request(baseUrl, '/api/auth/login', {
       method: 'POST',
@@ -241,6 +297,68 @@ test('authentication, protected routes, roles, and employee lifecycle', async ()
 
     const employee = prisma.users.find((user) => user.email === 'employee@example.test');
     const employeeToken = signAccessToken(employee);
+    const invalidEmployeeCreation = await request(baseUrl, '/api/users/employees', {
+      method: 'POST',
+      token: ownerToken,
+      body: { name: '', email: 'not-an-email', password: 'short' },
+    });
+    assert.equal(invalidEmployeeCreation.status, 400);
+
+    const duplicateEmployeeCreation = await request(baseUrl, '/api/users/employees', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Duplicate Employee',
+        email: 'EMPLOYEE@example.test',
+        password: 'employee-password-2',
+      },
+    });
+    assert.equal(duplicateEmployeeCreation.status, 409);
+
+    const elevatedRoleAttempt = await request(baseUrl, '/api/users/employees', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Role Attempt',
+        email: 'role-attempt@example.test',
+        password: 'employee-password-2',
+        role: 'OWNER',
+      },
+    });
+    assert.equal(elevatedRoleAttempt.status, 400);
+
+    const employeeCreateAttempt = await request(baseUrl, '/api/users/employees', {
+      method: 'POST',
+      token: employeeToken,
+      body: {
+        name: 'Another Employee',
+        email: 'another-employee@example.test',
+        password: 'employee-password-2',
+      },
+    });
+    assert.equal(employeeCreateAttempt.status, 403);
+
+    const customerCreateAttempt = await request(baseUrl, '/api/users/employees', {
+      method: 'POST',
+      token: login.body.data.token,
+      body: {
+        name: 'Another Employee',
+        email: 'another-employee@example.test',
+        password: 'employee-password-2',
+      },
+    });
+    assert.equal(customerCreateAttempt.status, 403);
+
+    const ownerEmployeeList = await request(baseUrl, '/api/users/employees', {
+      token: ownerToken,
+    });
+    assert.equal(ownerEmployeeList.status, 200);
+    assert.deepEqual(
+      ownerEmployeeList.body.data.employees.map((user) => user.role),
+      ['EMPLOYEE'],
+    );
+    assert.equal('passwordHash' in ownerEmployeeList.body.data.employees[0], false);
+
     const employeeUpdate = await request(
       baseUrl,
       `/api/users/employees/${employee.id}`,

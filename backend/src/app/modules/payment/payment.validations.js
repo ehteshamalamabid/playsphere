@@ -5,6 +5,7 @@ import {
   validateId,
   validatePositiveDecimal,
 } from '../../utils/requestValidation.js';
+import { validateContactNumber } from '../../lib/contactNumber.js';
 
 const methods = ['CASH', 'BKASH', 'NAGAD', 'CARD', 'BANK_TRANSFER'];
 
@@ -17,7 +18,7 @@ function validateMethod(value) {
 
 export function validateManualPayment(body) {
   requireObject(body);
-  rejectUnknownFields(body, ['amount', 'method', 'reference', 'reservationId', 'sessionId']);
+  rejectUnknownFields(body, ['amount', 'method', 'reference', 'reservationId', 'sessionId', 'requestKey']);
   if ((body.reservationId !== undefined) === (body.sessionId !== undefined)) {
     throw new HttpError(400, 'Provide exactly one of reservationId or sessionId');
   }
@@ -25,6 +26,7 @@ export function validateManualPayment(body) {
     amount: validatePositiveDecimal(body.amount, 'amount'),
     method: validateMethod(body.method),
     reference: body.reference === undefined ? undefined : validateReference(body.reference),
+    requestKey: body.requestKey === undefined ? undefined : validateRequestKey(body.requestKey),
     reservationId: body.reservationId === undefined ? undefined : validateId(body.reservationId, 'reservationId'),
     sessionId: body.sessionId === undefined ? undefined : validateId(body.sessionId, 'sessionId'),
   };
@@ -96,4 +98,57 @@ export function validateLatePaymentConsent(body) {
   requireObject(body);
   rejectUnknownFields(body, ['reservationId']);
   return { reservationId: validateId(body.reservationId, 'reservationId') };
+}
+
+export function validateCustomerPaymentLookup(body) {
+  requireObject(body);
+  rejectUnknownFields(body, [
+    'type',
+    'customerId',
+    'guestName',
+    'guestContact',
+    'reservationIds',
+    'holdIds',
+    'sessionIds',
+  ]);
+  if (body.type === 'registered') {
+    if (body.guestName !== undefined || body.guestContact !== undefined) {
+      throw new HttpError(400, 'Registered customer lookup cannot include guest details');
+    }
+    return { type: 'registered', customerId: validateId(body.customerId, 'customerId') };
+  }
+  if (body.type !== 'guest') {
+    throw new HttpError(400, 'type must be registered or guest');
+  }
+  if (typeof body.guestName !== 'string' ||
+      body.guestName.trim().length === 0 ||
+      body.guestName.trim().length > 100) {
+    throw new HttpError(400, 'guestName must be between 1 and 100 characters');
+  }
+  const recordIds = {};
+  for (const [field, output] of [
+    ['reservationIds', 'reservationIds'],
+    ['holdIds', 'holdIds'],
+    ['sessionIds', 'sessionIds'],
+  ]) {
+    if (body[field] === undefined) {
+      recordIds[output] = [];
+      continue;
+    }
+    if (!Array.isArray(body[field]) || body[field].length > 50) {
+      throw new HttpError(400, `${field} must be an array of at most 50 IDs`);
+    }
+    recordIds[output] = [...new Set(body[field].map((id) => validateId(id, field)))];
+  }
+  if (!Object.values(recordIds).some((ids) => ids.length > 0)) {
+    throw new HttpError(400, 'Guest lookup requires at least one matched booking or session');
+  }
+  return {
+    type: 'guest',
+    guestName: body.guestName.trim(),
+    guestContactNormalized: body.guestContact === undefined
+      ? undefined
+      : validateContactNumber(body.guestContact, 'guestContact'),
+    ...recordIds,
+  };
 }

@@ -1,7 +1,9 @@
 model StationCategory {
   id             String   @id @default(cuid())
   name           String
+  description    String?  @db.VarChar(500)
   baseHourlyRate Decimal  @db.Decimal(12, 2)
+  imageName      String?  @db.VarChar(255)
   isActive       Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt

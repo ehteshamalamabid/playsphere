@@ -6,12 +6,12 @@ export function createStationController(stationService) {
     },
 
     list: async (req, res) => {
-      const stations = await stationService.getStations(req.validatedQuery);
+      const stations = await stationService.getStations(req.validatedQuery, req.user);
       res.status(200).json({ status: 'success', data: { stations } });
     },
 
     get: async (req, res) => {
-      const station = await stationService.getStation(req.params.id);
+      const station = await stationService.getStation(req.params.id, req.user);
       res.status(200).json({ status: 'success', data: { station } });
     },
 

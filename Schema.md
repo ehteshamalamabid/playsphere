@@ -42,6 +42,7 @@ The guest relationship is intentionally shown as an unresolved modeling choice. 
 | id | String (CUID) | Primary key |
 | name | String | Required display name; confirm registration fields |
 | email | String | Required, unique; registered-user identity |
+| contactNumber | String? (VARCHAR(15)) | Optional normalized contact number for staff lookup; existing accounts may remain null |
 | passwordHash | String | Required for account login; bcrypt hash only |
 | role | Enum: OWNER, EMPLOYEE, CUSTOMER | Primary account roles |
 | status | Enum: ACTIVE, INACTIVE | Account status |
@@ -56,8 +57,9 @@ The guest relationship is intentionally shown as an unresolved modeling choice. 
 |---|---|---|
 | id | String (CUID) | Primary key |
 | name | String | Required category name |
-| description | String? | Optional explanatory text |
+| description | String? (VARCHAR(500)) | Optional explanatory text; trimmed by the API, empty values become null |
 | baseHourlyRate | Decimal(12,2) | Required valid base hourly rate |
+| imageName | String? | Optional generated category image filename; image bytes are stored on disk |
 | isActive | Boolean | Supports deactivation without history loss |
 | createdAt / updatedAt | DateTime | Timestamps |
 
@@ -185,6 +187,7 @@ Only StationStatus and the primary user roles/account active-inactive concept ar
 - Payment references the associated service/session and recording user.
 
 ### Suggested indexes
+- User `(contactNumber)` for staff customer lookup.
 - Reservation `(stationId, startAt, endAt, status)` for availability/conflict queries.
 - Reservation `(customerId, startAt)` for customer booking history.
 - GamingSession `(stationId, status)` for active-session lookup.
@@ -262,7 +265,9 @@ model User {
 model StationCategory {
   id             String    @id @default(cuid())
   name           String
+  description    String?   @db.VarChar(500)
   baseHourlyRate Decimal   @db.Decimal(12, 2)
+  imageName      String?   @db.VarChar(255)
   isActive       Boolean   @default(true)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -377,9 +382,13 @@ The approved Phase 7 model separates hold, payment, allocation, refund, and audi
 ## 10. Remaining schema and rollout items
 
 The Phase 7 payment policies and target relationships are approved and described
-in §9. They are not open decisions. The Prisma payment schema and proposed
-additive migration are present, but the migration remains unapplied and the
-PostgreSQL payment integration workflows are not yet verified.
+in §9. They are not open decisions. The additive image, description,
+business-hours/guest-booking/session-billing, and customer-contact migrations
+are present in the worktree and have not been applied by the current task. No database connection
+was made. `backend/prisma.config.ts` reads `DATABASE_URL`; backend database
+tests separately require `TEST_DATABASE_URL` and `TEST_DATABASE_HOST`, which
+were not configured for this verification. Do not apply migrations without
+independently confirming the exact target database.
 
 Remaining project decisions outside the approved payment policy:
 1. Optional user profile fields beyond the currently implemented account fields.
@@ -403,3 +412,72 @@ requirements for the Phase 7 schema.
 - [ ] Station/session state changes are atomic and consistent.
 - [ ] Deactivation preserves historical records.
 - [ ] Foreign keys and required fields are tested.
+
+## 11. Station category image storage
+
+The category image field is nullable so existing categories remain valid
+without a photo. `StationCategory.imageName` stores only a generated file name;
+image bytes are kept under `backend/uploads/category-images/`, not in
+PostgreSQL. The additive migration is
+`20261202120000_add_station_category_image_name`.
+
+Do not reset or manually alter the database to install this change. From
+`backend/`, first confirm that the configured `DATABASE_URL` targets the
+intended development database, then run `npx prisma migrate deploy` and
+`npx prisma generate`. The migration is not applied automatically by the
+application or this task.
+
+## 12. Station category descriptions
+
+`StationCategory.description` is nullable `VARCHAR(500)`. Existing categories
+remain valid with a null description. The category API trims descriptions and
+stores empty or whitespace-only values as null; create, update, list, and detail
+responses include the field. The additive migration is
+`20261202202400_add_station_category_description`.
+
+The migration remains unapplied. Confirm the configured `DATABASE_URL` targets
+the intended database before manually running `npx prisma migrate deploy` from
+`backend/`, followed by `npx prisma generate`. Do not reset or seed the
+database.
+
+## 13. Operating hours, public guest booking, and billing snapshots
+
+The additive migration
+`20261203104100_business_hours_guest_booking_session_billing` introduces:
+
+- `BusinessHours`, a single-café record with `opensAt` and `closesAt` stored as
+  `HH:mm`, an update timestamp, and a database check for valid same-day hours.
+  Reservation validation interprets these times in `Asia/Dhaka`; a missing
+  configuration blocks new bookings.
+- Nullable `categoryNameSnapshot` fields on reservations, holds, and sessions
+  so reporting can preserve category attribution after station reassignment.
+- Nullable `requestKey` and hashed `guestAccessTokenHash` on reservation holds,
+  unique where present, for safe guest access and duplicate-request protection.
+  Guest holds can have a null `createdById` and do not require a customer FK.
+- Nullable payment `requestKey` for idempotent collection, and nullable
+  `recordedById` / payment-action actor for guest-submitted records.
+- Nullable session block-count and pre-rounding charge snapshots. New
+  completions record actual, estimated, selected 30-minute blocks, and
+  pre-rounding amount; null snapshot fields preserve prior completed-session
+  charges rather than recalculating them.
+
+Reservation/hold/payment operations retain existing foreign-key and audit
+relationships. The migrations described in §§11–14 remain unapplied; the current task did not
+run `migrate deploy`, reset a database, or modify database records.
+
+## 14. Registered customer contact lookup
+
+The additive migration
+`20261203162500_add_customer_contact_lookup` adds nullable
+`User.contactNumber VARCHAR(15)` and an index without requiring or modifying
+existing user records. Registration and profile updates normalize supported
+phone-number formats before storage; Bangladesh mobile numbers are stored in
+canonical `880` form regardless of whether staff enters the national leading
+zero, local digits, or `+880`. Staff lookup checks canonical and compatible
+legacy digit forms, and email matching is case-insensitive. The migration also adds
+nullable normalized guest-contact columns to Reservation, ReservationHold,
+and GamingSession and backfills those columns from existing guest contact
+values without replacing the original display values. It remains unapplied
+to the main database. Search returns only staff-authorized guest reservation,
+hold, and active/completed session identities; no schema change is required
+for search or selection.

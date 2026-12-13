@@ -7,6 +7,7 @@ export function toPublicUser(user) {
     id: user.id,
     name: user.name,
     email: user.email,
+    contactNumber: user.contactNumber ?? null,
     role: user.role,
     status: user.status,
     createdAt: user.createdAt,
@@ -23,13 +24,14 @@ export function createAuthService(
   { hash = hashPassword, compare = verifyPassword, signToken = signAccessToken } = {},
 ) {
   return {
-    async registerCustomer({ name, email, password }) {
+    async registerCustomer({ name, email, password, contactNumber }) {
       assertJwtConfiguration();
       try {
         const user = await prisma.user.create({
           data: {
             name,
             email,
+            contactNumber: contactNumber ?? null,
             passwordHash: await hash(password),
             role: 'CUSTOMER',
             status: 'ACTIVE',

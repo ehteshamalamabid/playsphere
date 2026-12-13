@@ -5,6 +5,7 @@ import express from 'express';
 import { Prisma } from '@prisma/client';
 import { test } from 'node:test';
 import { prisma, disconnectPrisma } from './support/testDatabase.js';
+import { configureIntegrationBusinessHours } from './support/businessHoursFixture.js';
 import { createAuthenticate } from '../src/app/middleware/authenticate.js';
 import { errorHandler, notFoundHandler } from '../src/app/middleware/errorHandler.js';
 import { createGamingSessionRouter } from '../src/app/modules/gamingSession/gamingSession.route.js';
@@ -92,8 +93,11 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
     payments: [],
   };
   let server;
+  let restoreBusinessHours;
 
   try {
+    restoreBusinessHours = await configureIntegrationBusinessHours(prisma);
+
     for (const [name, role] of [
       ['Session Owner', 'OWNER'],
       ['Session Employee', 'EMPLOYEE'],
@@ -289,20 +293,31 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
     assert.equal(completedSnapshot.body.data.session.appliedHourlyRate, '150');
     const completedSnapshotRecord = await prisma.gamingSession.findUnique({
       where: { id: snapshotSession.id },
-      select: { startAt: true, endAt: true },
+      select: { startAt: true, endAt: true, estimatedEndAt: true },
     });
-    const expectedSnapshotCharge = new Prisma.Decimal('150')
-      .mul(
-        completedSnapshotRecord.endAt.getTime() -
-          completedSnapshotRecord.startAt.getTime(),
-      )
-      .div(60 * 60 * 1000)
-      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
-      .toString();
-    assert.equal(
-      completedSnapshot.body.data.session.totalCharge,
-      expectedSnapshotCharge,
+    const blockMs = 30 * 60 * 1000;
+    const actualBlocks = Math.ceil(
+      (completedSnapshotRecord.endAt.getTime() - completedSnapshotRecord.startAt.getTime()) / blockMs,
     );
+    const estimatedBlocks = Math.ceil(
+      (completedSnapshotRecord.estimatedEndAt.getTime() - completedSnapshotRecord.startAt.getTime()) / blockMs,
+    );
+    const billableBlocks = Math.max(actualBlocks, estimatedBlocks);
+    const calculatedSnapshotCharge = new Prisma.Decimal('150')
+      .mul(billableBlocks)
+      .div(2)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+    const expectedSnapshotCharge = calculatedSnapshotCharge.div(5).floor().mul(5);
+    const actualSnapshotCharge = new Prisma.Decimal(
+      completedSnapshot.body.data.session.totalCharge,
+    );
+    assert.ok(
+      actualSnapshotCharge.equals(expectedSnapshotCharge),
+      `Expected final charge ${expectedSnapshotCharge.toFixed(2)}, got ${actualSnapshotCharge.toString()}`,
+    );
+    assert.equal(completedSnapshot.body.data.session.actualBillableBlocks, actualBlocks);
+    assert.equal(completedSnapshot.body.data.session.estimatedBillableBlocks, estimatedBlocks);
+    assert.equal(completedSnapshot.body.data.session.billing.billableBlocks, billableBlocks);
     assert.ok(Number(completedSnapshot.body.data.session.durationMinutes) > 0);
     assert.equal(
       (await prisma.station.findUnique({ where: { id: snapshotStation.id } })).status,
@@ -316,15 +331,19 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
       body: {
         stationId: guestStation.id,
         guestName: 'Session Guest',
-        guestContact: 'session-contact',
+       guestContact: '01712345678',
         estimatedEndAt: futureDate(60).toISOString(),
       },
     });
-    assert.equal(guestStart.status, 201);
+    assert.equal(
+  guestStart.status,
+  201,
+  `Guest session creation failed: ${JSON.stringify(guestStart.body, null, 2)}`
+);
     const guestSession = guestStart.body.data.session;
     fixture.sessions.push(guestSession.id);
     assert.equal(guestSession.guestName, 'Session Guest');
-    assert.equal(guestSession.guestContact, 'session-contact');
+    assert.equal(guestSession.guestContact, '01712345678');
     assert.equal(guestSession.appliedHourlyRate, '500');
     assert.equal(await prisma.user.count(), guestUserCount);
     assert.equal(
@@ -574,6 +593,12 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
         })).status,
         'COMPLETED',
       );
+      const completedNoShowAttempt = await request(
+        baseUrl,
+        `/api/reservations/${noShowConflictReservation.id}/no-show`,
+        { method: 'POST', token: employeeToken },
+      );
+      assert.equal(completedNoShowAttempt.status, 409);
 
       async function createActiveLinkedSession(station, customer) {
         const scheduled = futureSlot(15);
@@ -888,60 +913,67 @@ test('gaming session API enforces lifecycle, billing inputs, permissions, and co
     assert.ok(history.body.data.sessions.some(({ id }) => id === linkedSession.id));
     assert.ok(history.body.data.sessions.some(({ id }) => id === guestSession.id));
   } finally {
-    if (server?.listening) {
-      server.close();
-      await once(server, 'close');
+    try {
+      if (server?.listening) {
+        server.close();
+        await once(server, 'close');
+      }
+      if (fixture.payments.length) {
+        const refundRows = await prisma.paymentRefund.findMany({
+          where: { paymentId: { in: fixture.payments } },
+          select: { id: true },
+        });
+        await prisma.paymentAction.deleteMany({
+          where: {
+            OR: [
+              { paymentId: { in: fixture.payments } },
+              ...(refundRows.length
+                ? [{ refundId: { in: refundRows.map(({ id }) => id) } }]
+                : []),
+            ],
+          },
+        });
+        await prisma.paymentRefund.deleteMany({
+          where: { paymentId: { in: fixture.payments } },
+        });
+        await prisma.paymentAllocation.deleteMany({
+          where: { paymentId: { in: fixture.payments } },
+        });
+        await prisma.payment.deleteMany({
+          where: { id: { in: fixture.payments } },
+        });
+      }
+      if (fixture.sessions.length) {
+        await prisma.gamingSession.deleteMany({
+          where: { id: { in: fixture.sessions } },
+        });
+      }
+      if (fixture.reservations.length) {
+        await prisma.reservation.deleteMany({
+          where: { id: { in: fixture.reservations } },
+        });
+      }
+      if (fixture.stations.length) {
+        await prisma.station.deleteMany({
+          where: { id: { in: fixture.stations.map(({ id }) => id) } },
+        });
+      }
+      if (fixture.categories.length) {
+        await prisma.stationCategory.deleteMany({
+          where: { id: { in: fixture.categories.map(({ id }) => id) } },
+        });
+      }
+      if (fixture.users.length) {
+        await prisma.user.deleteMany({
+          where: { id: { in: fixture.users.map(({ id }) => id) } },
+        });
+      }
+    } finally {
+      try {
+        await restoreBusinessHours?.();
+      } finally {
+        await disconnectPrisma();
+      }
     }
-    if (fixture.payments.length) {
-      const refundRows = await prisma.paymentRefund.findMany({
-        where: { paymentId: { in: fixture.payments } },
-        select: { id: true },
-      });
-      await prisma.paymentAction.deleteMany({
-        where: {
-          OR: [
-            { paymentId: { in: fixture.payments } },
-            ...(refundRows.length
-              ? [{ refundId: { in: refundRows.map(({ id }) => id) } }]
-              : []),
-          ],
-        },
-      });
-      await prisma.paymentRefund.deleteMany({
-        where: { paymentId: { in: fixture.payments } },
-      });
-      await prisma.paymentAllocation.deleteMany({
-        where: { paymentId: { in: fixture.payments } },
-      });
-      await prisma.payment.deleteMany({
-        where: { id: { in: fixture.payments } },
-      });
-    }
-    if (fixture.sessions.length) {
-      await prisma.gamingSession.deleteMany({
-        where: { id: { in: fixture.sessions } },
-      });
-    }
-    if (fixture.reservations.length) {
-      await prisma.reservation.deleteMany({
-        where: { id: { in: fixture.reservations } },
-      });
-    }
-    if (fixture.stations.length) {
-      await prisma.station.deleteMany({
-        where: { id: { in: fixture.stations.map(({ id }) => id) } },
-      });
-    }
-    if (fixture.categories.length) {
-      await prisma.stationCategory.deleteMany({
-        where: { id: { in: fixture.categories.map(({ id }) => id) } },
-      });
-    }
-    if (fixture.users.length) {
-      await prisma.user.deleteMany({
-        where: { id: { in: fixture.users.map(({ id }) => id) } },
-      });
-    }
-    await disconnectPrisma();
   }
 });

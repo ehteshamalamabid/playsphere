@@ -26,6 +26,12 @@ if (!['postgres:', 'postgresql:'].includes(parsedUrl.protocol) ||
     'TEST_DATABASE_URL must target the playsphere_phase7_test PostgreSQL database.',
   );
 }
+const expectedHost = process.env.TEST_DATABASE_HOST;
+if (!expectedHost || parsedUrl.hostname.toLowerCase() !== expectedHost.trim().toLowerCase()) {
+  throw new Error(
+    'TEST_DATABASE_URL host must exactly match the explicitly configured TEST_DATABASE_HOST.',
+  );
+}
 
 process.env.DATABASE_URL = parsedUrl.toString();
 

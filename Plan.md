@@ -154,11 +154,27 @@ This ordering elaborates the PRD phases; it does not change their priority.
   respective phases. Do not track these as unresolved policy questions.
 
 ### Implementation and verification
-- Phase 7 service, route, validation, and schema changes are implemented in
-  source.
-- The additive Phase 7 migration is still pending. PostgreSQL payment,
-  allocation, refund, and concurrency workflows remain unverified until the
-  migration is separately approved and the integration tests pass against it.
+- Coordinated implementation now includes owner-configurable operating hours;
+  public category discovery, availability, account and guest reservation
+  holds; station overlap protection; derived RESERVED status; NO_SHOW
+  transition enforcement; 30-minute session billing; completion-to-payment
+  handoff; safe customer payment states; paginated completed sessions; payment
+  verification notification; and Owner category net-revenue reporting.
+- Added additive migration
+  `20261203104100_business_hours_guest_booking_session_billing`. It remains
+  unapplied, as do the existing category-image and category-description
+  migrations in this worktree. No database was connected to or modified for
+  this task.
+- Verification on 2026-12-03: Prisma validation and client generation passed;
+  52 backend unit/service tests passed; 29 frontend tests passed; and the
+  production frontend build passed. Database-backed integration tests were
+  not run because the required `TEST_DATABASE_URL` and `TEST_DATABASE_HOST`
+  were unavailable. Do not represent the backend unit run as integration
+  verification.
+- Before applying any migration, independently verify the intended database
+  name and host. The Prisma CLI uses `DATABASE_URL`; test execution is guarded
+  by the separate test-only URL and explicit host checks. Never use the
+  development database for integration tests.
 
 ### Future work
 - Notification delivery and actual payment-gateway integration are outside
@@ -179,3 +195,29 @@ This ordering elaborates the PRD phases; it does not change their priority.
 - ER diagram and use-case diagram.
 - Project proposal/final report.
 - Demonstration and presentation materials.
+
+## 11. Customer discovery and operations follow-up
+
+Implemented workflows replace manual ID entry with staff-authorized customer
+search and selection. Staff can create reservations for searched registered
+customers or previously recorded guests, choose eligible confirmed customer
+or guest reservations when starting a session, and select registered customers
+or guests before viewing due reservations and sessions for payment collection.
+Search works by Enter or button without refreshing/navigating, including when
+embedded in another form. The backend remains authoritative for eligibility,
+amounts, advance deductions, payment allocation, refunds, and duplicate
+prevention; staff cannot start from expired, non-confirmed, or already-linked
+reservations.
+
+Registered-customer contact numbers are optional and use an additive,
+nullable-field migration. Guest lookup reuses the saved guest name/contact
+fields rather than creating accounts. Guest hold records remain private to
+their high-entropy access tokens; request retries are idempotent, multiple
+holds can be retained, and a valid hold is not released on refresh or when
+starting another booking.
+
+The migration `20261203162500_add_customer_contact_lookup` is pending and
+unapplied to the main database. The test database environment is not
+configured in this worktree, so database-backed integration checks must wait
+for the exact `playsphere_phase7_test` database identity and required pending
+migrations to be verified. Do not bypass the test safety guard.

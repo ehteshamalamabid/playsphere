@@ -5,6 +5,7 @@ import { validateId } from '../../utils/requestValidation.js';
 import { createGamingSessionController } from './gamingSession.controller.js';
 import {
   validateActiveSessionFilters,
+  validateCompletedSessionFilters,
   validateEstimateUpdate,
   validateSessionHistoryFilters,
   validateSessionStart,
@@ -28,6 +29,11 @@ export function createGamingSessionRouter(gamingSessionService, authenticate) {
     '/active',
     validateQuery(validateActiveSessionFilters),
     controller.active,
+  );
+  router.get(
+    '/completed',
+    validateQuery(validateCompletedSessionFilters),
+    controller.completed,
   );
   router.get(
     '/history',

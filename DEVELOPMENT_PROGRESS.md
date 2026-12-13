@@ -348,3 +348,467 @@ Verification:
 Database status:
 - Development database `Playsphereai`: Phase 7 migration remains pending; no migration, reset, or database write was performed there.
 - Test database `playsphere_phase7_test`: Phase 7 migration was already applied before this task; test runs created and cleaned up isolated fixtures only.
+
+## Phase 8.1 — Frontend Foundation and Design System
+
+Status: Implemented as a standalone React/Vite application in `frontend/`.
+
+Implemented:
+- Added a Vite React app using JavaScript ES modules, React Router, Axios, and React Context. No backend code, Prisma schema, migration, or existing documentation other than this progress record was changed.
+- Added a responsive, restrained visual foundation with shared CSS variables, keyboard-visible focus, labeled inputs, validation/error/loading states, and a text-based PlaySphere identity.
+- Added a centralized Axios client configured with `VITE_API_BASE_URL`, bearer authorization from session-scoped browser storage, and normalized API/network error messages.
+- Added login validation matching backend email/password constraints, disabled/loading submit state, backend error display, logout, session revalidation, and protected route foundations.
+- Added role-aware landing routing for the backend roles `OWNER`, `EMPLOYEE`, and `CUSTOMER`. The shell contains no fabricated dashboard figures or operational data.
+- Customer registration was not part of Phase 8.1; see Phase 8.2 for the later customer registration flow. No password-reset endpoint or UI was added.
+
+Authentication integration:
+- `POST /api/auth/login` sends `{ "email", "password" }`; the frontend consumes the backend's `{ "status": "success", "data": { "user", "token" } }` response.
+- `GET /api/users/me` revalidates the current bearer token and returns `{ "status": "success", "data": { "user" } }`.
+- Authenticated API requests use `Authorization: Bearer <token>`. Invalid credentials surface the backend's `401` message, `Invalid email or password`.
+- The access token is stored in `sessionStorage` to limit persistence to the current browser tab session. This is not XSS protection: JavaScript executing in the origin can read it. The backend does not expose a logout or refresh-token endpoint; sign-out clears the local token.
+- `frontend/.env.example` documents the frontend API base URL; it contains no credentials.
+
+Verification:
+- `npm install` completed in `frontend/`; dependencies are React 18, React DOM, React Router 7, Axios, Vite, and the Vite React plugin. `npm audit` reports zero vulnerabilities.
+- `npm run build` passed with Vite.
+- The Vite development server loaded the login page in the browser. At a 390px viewport, the page had no horizontal overflow.
+- A request with invalid credentials was sent to the running backend; the frontend displayed its actual `401` response message, `Invalid email or password`.
+- An unauthenticated browser request to `/owner` redirected to `/login`.
+- Browser checks using the backend's documented login/profile response shape routed `OWNER`, `EMPLOYEE`, and `CUSTOMER` users to `/owner`, `/employee`, and `/customer` respectively, and rejected a `CUSTOMER` request to `/owner`.
+- Worktree verification showed only this progress document and new `frontend/` files changed; no backend source or migration files were modified.
+
+Verification limitation:
+- The local backend process did not have a valid `JWT_SECRET`, so successful API login and revalidation of a real authenticated account could not be exercised in this environment. No known Owner or Employee credentials were available. Role checks were verified against contract-shaped authenticated responses; successful login requires the backend's documented JWT configuration and a provisioned account.
+
+## Development Owner Account Bootstrap
+
+Implemented:
+- No suitable seed/bootstrap script existed. Added `backend/src/scripts/bootstrap-owner.js` and the `npm run db:bootstrap-owner` command.
+- The script accepts `OWNER_EMAIL` and `OWNER_PASSWORD` from the process environment; optional `OWNER_NAME` defaults to `PlaySphere Owner`. It uses the existing registration validator and exact `hashPassword` bcrypt helper (12 salt rounds), and writes only the first active `OWNER` user.
+- It refuses any non-development `NODE_ENV`, any database URL except the exact `Playsphereai` database, and explicitly refuses `playsphere_phase7_test`. After connecting, it checks `current_database()` again before any write.
+- The create operation uses a PostgreSQL transaction advisory lock to serialize concurrent bootstrap invocations. Existing OWNER accounts and duplicate email addresses are refused; the script never updates or promotes an existing account. Resolve existing access through an authorized administrative process; this script does not reset passwords.
+- No auth route or behavior, Prisma schema, migration, test database, or payment/reservation/session data was changed.
+
+Run these commands from the project root in PowerShell to create the account. The password is prompted securely instead of being typed into the command history:
+
+```powershell
+Set-Location '.\backend'
+$env:OWNER_EMAIL = Read-Host 'Owner email'
+$secureOwnerPassword = Read-Host 'Owner password' -AsSecureString
+$ownerPasswordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureOwnerPassword)
+try {
+    $env:OWNER_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ownerPasswordPointer)
+    npm run db:bootstrap-owner
+    if ($LASTEXITCODE -ne 0) { throw 'Owner bootstrap failed; see the message above.' }
+}
+finally {
+    Remove-Item Env:OWNER_PASSWORD -ErrorAction SilentlyContinue
+    Remove-Item Env:OWNER_EMAIL -ErrorAction SilentlyContinue
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ownerPasswordPointer)
+    Remove-Variable secureOwnerPassword, ownerPasswordPointer -ErrorAction SilentlyContinue
+}
+```
+
+The script loads `backend/.env`, requires its `DATABASE_URL` to target the development database `Playsphereai`, and requires development mode. It prints no password or connection URL. If an OWNER already exists, use that account or resolve access separately rather than rerunning the bootstrap.
+
+Validation:
+- `node --test test/bootstrap-owner.test.js` — 4 passed, covering bcrypt hashing/OWNER assignment, duplicate refusal, test-database refusal before connecting, and environment/database guards.
+- `npx prisma validate` — passed; no schema changes or migration commands were run.
+- The CLI safety test supplied `playsphere_phase7_test` as `DATABASE_URL` and confirmed refusal before any database connection; its synthetic credentials were absent from output.
+- `npm run db:bootstrap-owner` with the configured development `.env` but no `OWNER_EMAIL`/`OWNER_PASSWORD` stopped at validation before loading Prisma. The bootstrap was not run with real credentials and no database records were changed.
+
+## Phase 8.2 — Public Customer Registration
+
+Implemented:
+- The backend already provided `POST /api/auth/register`; it validates only `name`, `email`, and `password`, always assigns `CUSTOMER`, hashes with the existing password utility, rejects duplicate emails, and returns a public user without the password hash. No auth behavior or backend service code needed to change.
+- Expanded the in-memory auth API test to cover invalid registration input, OWNER and EMPLOYEE role injection, duplicate email handling, the CUSTOMER role, and omission of the password hash.
+- Added a responsive customer registration page at `/register`, a Create account link on login, required name/email/password fields, client-only password confirmation, validation, loading and request-error states, and a success notice after returning to login.
+- The frontend sends registration through the centralized Axios client to `/api/auth/register`. It intentionally does not store the registration response token or authenticate the new account; the customer signs in through the existing login flow.
+- No migration, payment/reservation/session/station functionality, account records, or Owner bootstrap behavior was changed.
+
+Verification:
+- `node --test test/auth.test.js` — passed; registration and auth integration assertions passed using the in-memory Prisma test double. The expected missing-JWT-secret error is logged by an existing negative test.
+- `npm run build` in `frontend/` — passed.
+- The Vite server returned HTTP 200. Browser checks confirmed password mismatch blocks submission, a mocked successful registration redirects to login with a confirmation message, a mocked 409 displays the backend message, and the request contains only `name`, `email`, and `password`; the returned token was not persisted. At a 390px viewport, the registration form rendered without horizontal overflow.
+- No real Customer or Owner account was created.
+
+## Owner Bootstrap P2010 Diagnostic and Fix
+
+Investigation:
+- `bootstrap-owner.js` uses two raw SQL queries: a `current_database()` read-only guard, and a transaction-scoped `pg_advisory_xact_lock` used to serialize owner creation.
+- A guarded, read-only probe confirmed `SELECT current_database()` succeeds on `Playsphereai`. The lock query failed with Prisma `P2010`; metadata was `driverAdapterError.cause.kind = UnsupportedNativeDataType` and `type = void`.
+- The lock function itself executes successfully, but `$queryRaw` tries to deserialize its PostgreSQL `void` return value. The adapter reports `Code: N/A`; it supplies neither a PostgreSQL SQLSTATE nor a PostgreSQL statement error message. This is a Prisma result-decoding failure, not a server-side SQL error.
+
+Fix and safety:
+- Execute the lock-only `SELECT` with Prisma `$executeRaw`, which does not deserialize the `void` result. A guarded probe confirmed that form succeeds inside a transaction on `Playsphereai`.
+- Added sanitized diagnostics that report available PostgreSQL SQLSTATE/message metadata, or explicitly report the unsupported `void` result and absence of a PostgreSQL SQLSTATE. Database URLs, OWNER_PASSWORD, JWT_SECRET, and password-like assignments are redacted; raw Prisma exception messages/stacks are not printed.
+- The target database allowlist, test-database refusal, post-connect database identity check, existing Owner/email duplicate refusal, transaction advisory lock, and existing bcrypt password hashing remain intact. No Owner account, database record, schema, or migration was changed.
+
+Validation:
+- `node --test test/bootstrap-owner.test.js` — 6 passed, including lock execution method and diagnostic redaction/SQLSTATE coverage.
+- `npx prisma validate` — passed.
+- `git diff --check` — passed.
+
+## Phase 8.2 — Application Shell and Role-Based Dashboards
+
+Implemented:
+- Replaced the temporary role landing view with a shared authenticated application shell: PlaySphere sidebar, role indicator, current page context, profile access, sign-out, active section links, and responsive mobile navigation.
+- Added role-specific dashboard navigation and overview pages for `OWNER`, `EMPLOYEE`, and `CUSTOMER`. Owner/Employee dashboards derive station, session, and reservation summaries from API records. The Customer dashboard shows their facilities, upcoming bookings, recent reservation history, and payment activity.
+- Added shared page headings, metric cards, data panels, record lists, status pills, and profile presentation. Loading, empty, and per-collection API error states are shown without substituting fabricated business data.
+- Added profile details from the authenticated user response. Sign-out clears the existing session token and in-memory user state before routing to login.
+- Preserved existing login, customer registration, auth storage, and protected-route behavior. Role routes authorize using the authenticated role; Customers do not call staff-only session endpoints. Customer reservation/payment privacy relies on the existing backend service scoping.
+- Corrected the Customer history list so future confirmed bookings appear only in Upcoming, not again in Recent history.
+- No dashboard-specific backend endpoint, backend source, schema, migration, or database record was added or changed.
+
+Backend endpoints integrated:
+- `GET /api/users/me` — existing authentication restoration and current profile data.
+- `GET /api/stations`, `GET /api/categories`, `GET /api/reservations`, and `GET /api/payments` — role-appropriate dashboard collections; the existing backend scopes Customer reservations and payments to that Customer.
+- `GET /api/sessions/active` and `GET /api/sessions/history` — requested only for OWNER/EMPLOYEE, matching backend authorization.
+- Each collection is loaded independently so an unavailable endpoint is reported in its own dashboard section.
+
+Verification:
+- `npm run test` in `frontend/` — passed, 2 tests covering future/upcoming and recent reservation separation.
+- `npm run build` in `frontend/` — passed with Vite (126 modules transformed).
+- Browser checks used a temporary, local mock API returning the backend response shapes; this was not a real backend integration test. Verified invalid-login error display, login and registration page rendering, unauthenticated redirect, role-specific destinations/navigation, Customer and Employee rejection from unauthorized routes, profile data, logout token/state clearing, staff-only session calls excluded for Customers, populated dashboard data, empty and API-error states, and mobile sidebar behavior.
+- Responsive browser checks at 390px, 768px, and 1280px passed; the mobile layout had no horizontal overflow.
+- `git diff --check` — passed. No Owner or Customer account was created and no database was accessed or changed.
+
+Limitations and remaining work:
+- The backend exposes no Customer-accessible gaming-session history endpoint; the Customer dashboard therefore omits session history and does not call staff-only session APIs.
+- This phase adds dashboard summaries and anchor navigation only, not CRUD or transaction flows. Reservation creation/cancellation, station/category management, employee management, session operations, payment workflows, and reports remain separate frontend work.
+- `Plan.md` defines one broad React frontend phase and does not define a separate Phase 8.3 breakdown. Before calling the frontend MVP complete, plan and implement the remaining user workflows against their existing API contracts: Owner station/category and employee management; Customer availability and reservation create/cancel; Employee session start/update/completion and payment handling; Owner/Employee operational payment/session views as required; and real-backend end-to-end and role/security regression tests. Deployment remains in Plan.md Phase 11.
+- The browser role/API checks were mocked. Successful authentication and data loading against a real backend account remain to be verified with a configured API/JWT and available test accounts.
+
+## Phase 8.3 — Owner Dashboard and Management
+
+Implemented:
+- Extended the Owner dashboard with total/active employee counts, station availability/status totals, active sessions, upcoming confirmed reservations, recent payments, and working links to each Owner management page. Counts use existing API responses; no revenue total is invented because the payment records do not provide a net-revenue aggregate.
+- Added a responsive, Owner-only Employee Management page to create employee accounts, list/search employees, edit name/email, and activate/deactivate accounts with confirmation. Creation sends only name, email, and password; the existing backend assigns `EMPLOYEE`, hashes the password, and returns a safe public user. The page filters out non-employee roles and does not expose Owner accounts.
+- Added Station Category management for listing, creating, editing names/base rates, and activating/deactivating categories.
+- Added Station management for listing/filtering by station number/category/status, creating stations, editing station number/category/rate override, and displaying current operational status. Status changes are intentionally not offered because the existing status endpoint does not enforce reservation conflicts; the frontend therefore cannot use it to bypass reservation constraints.
+- Added Owner reservation administration with status and Asia/Dhaka date filters, customer/guest names permitted by the Owner API response, recorded price snapshots, and a confirmed cancellation action. Guest contact is not displayed. Cancellation and any applicable refund continue to be handled by the existing backend.
+- Added nested Owner-only routes, active navigation states, page titles, responsive management tables/forms, accessible labels and feedback, empty/loading/error states, and a reusable management shortcut section.
+- No backend runtime code, Prisma schema, migrations, database records, authentication rules, or payment/reservation/session business logic were changed.
+
+Backend endpoints reused:
+- Employee management: `GET/POST /api/users/employees`, `PATCH /api/users/employees/:id`, `PATCH /api/users/employees/:id/status`.
+- Categories: `GET /api/categories`, `POST /api/categories`, `PATCH /api/categories/:id`, `PATCH /api/categories/:id/status`.
+- Stations: `GET /api/stations`, `POST /api/stations`, `PATCH /api/stations/:id`. Station operational status is display-only in the frontend.
+- Reservations: `GET /api/reservations`, `POST /api/reservations/:id/cancel`.
+- Owner dashboard: existing `GET /api/stations`, `/api/categories`, `/api/reservations`, `/api/payments`, `/api/sessions/active`, `/api/sessions/history`, and `/api/users/employees`.
+
+Verification:
+- Frontend `npm test` — passed, 6 tests (Asia/Dhaka calendar-date formatting, dashboard date ordering, and employee/category/station input validation).
+- Frontend `npm run build` — passed with Vite (132 modules transformed).
+- Backend `node --test test/auth.test.js` — passed. Added assertions for invalid/duplicate employee creation, elevated-role submission rejection, Employee and Customer denial, employee-only listing, and omission of password hashes. This test uses an in-memory Prisma test double.
+- Backend `npm test` — could not start the full suite because `backend/.env.test` and `TEST_DATABASE_URL` are not configured for the required `playsphere_phase7_test` database. The test runner refused to proceed before connecting; no test database or development database was accessed.
+- Browser smoke check confirmed that direct unauthenticated navigation to `/owner/employees` redirects to the login page. An authenticated management-page browser check could not be completed because the browser environment did not complete mocked API requests; no real backend authentication was claimed.
+- `git diff --check` — passed. No Owner or Customer account was created and no database records were changed.
+
+Limitations and Phase 8.4 scope:
+- Owner/Employee revenue totals remain unavailable without a backend aggregate that accounts for payment status, allocations, and refunds; the dashboard shows recent payment activity only.
+- Station status is read-only here because the existing endpoint lacks reservation-conflict checks. Add a status action only after the backend enforces the station, session, and reservation rules.
+- `Plan.md` does not define a separate Phase 8.4 breakdown. Proposed remaining frontend scope is: Customer facility availability and reservation creation/cancellation; Employee gaming-session start, estimate updates, and completion; operational payment workflows/views using existing APIs; customer reservation/payment history refinements; and authenticated end-to-end role/security regression tests against a configured test backend. Customer session history remains out of scope until the backend exposes a Customer-authorized endpoint.
+
+## Phase 8.4 — Employee Operations
+
+Status: Complete.
+
+Implemented:
+- Added Employee station availability with category/rate/status display, search, filters, and read-only state controls. Station state transitions remain backend-managed to avoid bypassing reservations or active sessions.
+- Extended the role-aware reservation page for Employee use: create direct confirmed reservations for a registered customer ID or as a guest, check availability before submitting, list/filter activity, cancel eligible reservations, and mark no-shows through existing staff endpoints. All date inputs and display use Asia/Dhaka.
+- Added Employee gaming-session workflows to start guest, registered-customer, or confirmed-reservation sessions; update estimated end time; complete sessions; and view session detail/history. Billing, duration, and rate snapshots remain backend-calculated.
+
+Backend endpoints reused:
+- `GET /api/stations`, `GET /api/categories`.
+- `GET /api/reservations`, `GET /api/reservations/availability`, `POST /api/reservations`, `POST /api/reservations/:id/cancel`, and `POST /api/reservations/:id/no-show`.
+- `GET /api/sessions/active`, `GET /api/sessions/history`, `POST /api/sessions`, `GET /api/sessions/:id`, `PATCH /api/sessions/:id/estimated-end`, and `POST /api/sessions/:id/complete`.
+
+## Phase 8.5 — Customer Reservations and Payment History
+
+Status: Complete.
+
+Implemented:
+- Added a Customer facilities page based on active station categories and current station/rate data.
+- Added reservation availability checks and a temporary reservation-hold flow. Customers submit only station/time details; the backend calculates the advance and expiry, rechecks availability, and confirms only after staff verifies payment.
+- Added online payment-reference submission for holds using supported non-cash methods, hold-status refresh, customer-owned reservation history, and cancellation through the existing endpoint. The UI warns that a customer cancellation may forfeit a verified advance; the backend remains authoritative.
+- Added a Customer payment-history page with customer-scoped record details, refund/action history, and the explicit late-payment consent flow for one of the Customer's confirmed reservations. Consent does not itself transfer money or confirm a reservation.
+- Customer dashboard shortcuts now lead to real facilities, reservation, and payment pages. Customer session history remains omitted because no Customer-authorized session-history API exists.
+
+Backend endpoints reused:
+- `GET /api/stations`, `GET /api/categories`, `GET /api/reservations`, and `GET /api/reservations/availability`.
+- `POST /api/payments/holds`, `GET /api/payments/holds/:holdId`, `POST /api/payments/hold/:holdId/payment`, `GET /api/payments`, `GET /api/payments/:id`, `POST /api/payments/:paymentId/consent-late-application`, and `POST /api/reservations/:id/cancel`.
+
+## Phase 8.6 — Gaming Session and Staff Payment Workflows
+
+Status: Complete.
+
+Implemented:
+- Added shared Owner/Employee gaming-session routes and navigation for active sessions, completed history, starting sessions, adjusting estimates, and completion. Session charges and rate snapshots are displayed only from backend results.
+- Added staff payment operations: payment-proof verification/rejection, hold-payment verification, manual payments for backend-validated targets, outstanding-balance lookup, refunds with confirmation and a stable idempotency request key, late-payment application only after recorded customer consent, and explicit expired-hold processing.
+- Added Customer payment detail and late-payment consent UI. Online proof remains a reference submission; no payment gateway or automatic charge is represented as implemented.
+- Added loading, empty, error, success, and form-action states. Retry actions are available where collection loading can fail.
+
+Backend endpoints reused:
+- Sessions: `GET /api/sessions/active`, `GET /api/sessions/history`, `POST /api/sessions`, `GET /api/sessions/:id`, `PATCH /api/sessions/:id/estimated-end`, and `POST /api/sessions/:id/complete`.
+- Payments: `GET /api/payments`, `GET /api/payments/:id`, `GET /api/payments/pending-verifications`, `GET /api/payments/refunds`, `GET /api/payments/session/:id/outstanding`, `GET /api/payments/reservation/:id/outstanding`, `POST /api/payments/manual`, `POST /api/payments/:id/verify`, `POST /api/payments/holds/:holdId/payments/:paymentId/verify`, `POST /api/payments/:paymentId/refund`, `POST /api/payments/:paymentId/apply-late`, `POST /api/payments/:paymentId/consent-late-application`, and `POST /api/payments/expire-holds`.
+
+## Phase 8.7 — Owner Operational Reports and Responsive Integration
+
+Status: Complete.
+
+Implemented:
+- Added Owner-only operational reports derived from existing payment, refund, session-history, and reservation collections, with 7/30/90-day and all-record filters.
+- Report totals explicitly distinguish verified payment records from processed refunds. They are labeled as recorded activity, not recognized revenue; upcoming confirmed reservations are counted independently of the historical activity window.
+- Replaced Employee/Customer dashboard anchor-only navigation with role-appropriate working routes and shortcuts. Added Owner session, payment, and report routes and navigation.
+- Integrated responsive layouts for payment review/forms, reservation/facility tables, report summaries, and existing shell/sidebar. Added inline loading/error presentations for route content to avoid nested main landmarks.
+- Added strict Dhaka-local date/time round-trip validation to reject normalized invalid calendar values.
+
+Verification:
+- `npm test` in `frontend/` — passed, 11 tests. Includes existing dashboard/management validation tests, Asia/Dhaka conversion and reservation-duration boundary tests, and report-total/date-window tests.
+- `npm run build` in `frontend/` — passed with Vite (146 modules transformed).
+- `git diff --check` — passed.
+- Vite development server served the login page. Direct unauthenticated access to an Employee route redirected to login. Browser width checks at 390px, 768px, and 1280px showed no horizontal overflow on the login page.
+- An authenticated UI smoke test used only a temporary local API response stub (not the backend). It exposed a conditional-hook ordering issue in the Employee station page; that issue was corrected. A full authenticated browser pass did not complete because the browser environment's API-origin/CORS setup did not allow the protected-page API requests. No real API integration is claimed.
+- No backend source, Prisma schema, migration, database records, or payment/reservation/session business logic was changed for Phases 8.4–8.7. No accounts were created.
+
+Limitations and remaining work:
+- The backend has no payment-gateway integration; Customers submit a provider transaction reference, and staff perform verification.
+- The backend has no Customer-authorized session-history endpoint, so Customer session history is unavailable.
+- Employee workflows that require selecting a registered customer use the customer ID because no staff customer-search endpoint exists.
+- At Phase 8.7 there was no backend reporting/aggregation endpoint. The new pre-Phase 9 sales endpoint and its calculation limitations are recorded below.
+- Real authenticated end-to-end verification remains pending a configured API/test database and existing test accounts. The project documentation does not define Phase 8.8; any follow-up should prioritize those integration/security regression checks rather than inventing unsupported API behavior.
+
+## Pre-Phase 9 — Sales, Category Photos, Theme, and PlaySphere Identity
+
+Implemented:
+- Added an Owner-only `GET /api/reports/sales?period=daily|weekly|monthly` endpoint and an SVG sales chart with period switching, BDT (`৳`) totals, axes, legends, tooltips, loading/error handling, and an empty state.
+- Daily charts use 24 hourly buckets for the current Asia/Dhaka day; weekly charts use the latest seven Dhaka calendar days; monthly charts use each day of the current Dhaka calendar month.
+- Gross collections sum verified `PaymentAllocation` amounts once, grouped by the payment's `verifiedAt` timestamp. Pending and rejected payments are excluded until verified. The chart subtracts only processed refunds belonging to verified payments, grouped by `processedAt`. Net collections are period gross less period refunds; a refund may relate to a collection from an earlier period. This is an operational collections report, not an authoritative accounting report.
+- The reporting endpoint returns only aggregate dates and amounts, is authenticated, and is restricted to OWNER. It returns HTTP 503 with an explicit message if the existing Phase 7 payment migration is absent.
+- Added nullable `StationCategory.imageName`; image files are stored outside PostgreSQL under `backend/uploads/category-images/`. Owners can add or replace JPEG, PNG, or WebP images through `PUT /api/categories/:id/image`; the 5 MB limit, MIME/signature checks, UUID filenames, and role authorization are enforced on the server. Images are served through an authenticated category route with `nosniff` and restrictive content policy headers.
+- Category APIs include a versioned `imageUrl` or `null`. Customer facilities, Owner category management, and Employee station availability display consistent cropped photos or a placeholder. Existing categories remain usable without images.
+- Added an additive migration at `backend/prisma/migrations/20261202120000_add_station_category_image_name/`. It has **not** been applied to any database. After confirming the intended target database, run `npx prisma migrate deploy` and `npx prisma generate` from `backend/`; do not reset the database.
+- Added centralized light/dark theme context and CSS tokens, an accessible authenticated-header toggle, localStorage persistence under `PlaySphere-theme`, and an early HTML theme bootstrap to reduce flashes. Light remains the first-visit default.
+- Replaced visible PlaySphere UI branding with **PlaySphere** and an inline controller SVG; updated sidebar, authentication, customer copy, error state, document metadata, and API connection messaging. No icon/chart dependency was added.
+- Updated `Schema.md`, `Architecture.md`, and this progress record for the image field, reporting API, theme, branding, migration instructions, and deployment limitations. `design.md` documents the visual system.
+
+Files created:
+- Backend: `src/app/modules/reporting/salesReport.{service,route,controller,validations}.js`; `src/app/modules/stationCategory/stationCategory.images.js`; `prisma/migrations/20261202120000_add_station_category_image_name/migration.sql`; `test/sales-report.test.js`; `test/category-image.test.js`.
+- Frontend: `src/components/SalesChart.jsx`, `CategoryImage.jsx`, `ThemeToggle.jsx`; `src/contexts/ThemeContext.jsx`; `src/services/reportsService.js`; `src/utils/salesChart.js`, `themePreferences.js`; `test/salesChart.test.js`, `theme.test.js`.
+
+Files modified:
+- Backend: `src/app.js`; station and station-category services/controllers/routes; `prisma/schema/station-category.prisma`; `.gitignore`.
+- Frontend: test script; `index.html`; `src/main.jsx`; app shell; branding, theme, chart, and photo components/services; Owner reports and categories pages; Customer facilities and Employee station pages; dashboard/error/auth copy; `global.css`; BDT formatting.
+- Documentation: `DEVELOPMENT_PROGRESS.md`, `Schema.md`, `Architecture.md`, and `design.md`.
+
+Verification:
+- Frontend `npm test` — passed, 15 tests, including chart empty/refund-only cases, BDT formatting, and theme initialization/persistence helper behavior.
+- Frontend `npm run build` — passed; Vite transformed 153 modules.
+- Backend focused tests `node --test test/category-image.test.js test/sales-report.test.js test/station-management.test.js` — passed, 8 tests. Covered Owner upload/replace, role-protected image viewing, invalid/mismatched image formats, oversize rejection, supported JPEG/PNG/WebP signatures, empty categories, daily/weekly/monthly boundaries, pending/unverified exclusion, refund calculation, empty totals, report authorization, and aggregate-only responses.
+- `npx prisma validate` and `npx prisma generate` from `backend/` — passed with Prisma 7.10.1.
+- No migration was applied and no database was reset or modified for this work.
+
+Remaining limitations and manual verification:
+- Category images use local persistent filesystem storage. A production deployment must mount durable storage at `backend/uploads/category-images/`; multiple application instances need shared durable storage. No external object-storage service was introduced.
+- The additive category-image migration is pending. The development database also retains the previously documented Phase 7 migration status; verify and apply only approved migrations to the intended database before using these APIs.
+- The chart is based on verified allocations and processed-refund event dates. It deliberately does not claim accounting recognition, profitability, or revenue by service date.
+- With the intended database/migrations and API running, open Owner Reports and switch Daily/Weekly/Monthly; compare gross, refunds, and net against verified allocation/refund records and verify the zero-data state. As Employee and Customer, request `/api/reports/sales`; expect 403 (unauthenticated: 401).
+- As Owner, upload a JPEG/PNG/WebP under 5 MB in Station Categories, replace it, and confirm the thumbnail changes. Try SVG or a file larger than 5 MB and confirm the API rejects it (415/413). Confirm a no-image category shows a placeholder in Owner categories, Customer Facilities, and Employee Station Availability; confirm authenticated Customer/Employee image reads work.
+- In each role workspace, toggle dark mode, refresh, and confirm the choice persists; check login/registration, forms, tables, dialogs, status pills, and charts. At a narrow mobile viewport, verify the PlaySphere brand and controller icon fit without horizontal page overflow.
+- Apply the additive migration only after checking `backend/.env`/`DATABASE_URL` and explicitly confirming the intended database. From `backend/`, run `npx prisma migrate deploy` followed by `npx prisma generate`; no automatic migration or reset is part of startup.
+
+## Follow-up — Category Image Forms, Customer Payments, and Dark Theme
+
+Problems identified from the current source:
+- Category images could only be uploaded after a category already existed, from the table row. Create/Edit forms had no file picker, local preview, or remove action.
+- Customer `/customer/payments` was routed and protected correctly, but computed `payments.filter(...)` during the initial render while `payments` was still `null`. This threw before the loading/error guards and caused the page to crash.
+- The previous dark palette used blue-charcoal surfaces and missed the requested deep green-charcoal theme. Main surface/background, sidebar, chart, and form colors needed a centralized token update.
+- Branding was already PlaySphere in the current React component, HTML title, navigation, and auth screens; a controller SVG was already present and no GameHub text remained in the source. It was retained rather than renamed again.
+
+Fixes:
+- Added the JPEG/PNG/WebP picker with client-side MIME and 5 MB validation, local preview and file-name display to Owner Create Category and Edit Category forms. Existing photos appear while editing; selecting a replacement previews it, and Owners can mark an existing image for removal or undo that choice. Submission first saves category fields, then uploads/removes its image using the existing `imageName`/filesystem storage. If the image operation fails after metadata save, the UI retains the saved category and displays an actionable upload error for retry.
+- Added Owner-only `DELETE /api/categories/:id/image`, reusing the existing safe image store and nullable `StationCategory.imageName`. The API returns `imageUrl: null` after removal; repeated removal is safe. Customer and Employee image viewing remains authenticated and available. Existing create/list/edit category image exposure continues through `imageUrl` (no duplicate field or migration added).
+- Fixed the payment page's null-state filtering and made payment history and reservation loading fail independently, with retryable error states and explicit empty states. Added a direct link to the already-existing Reservations advance/hold/reference-submission flow; verification, hold expiry, refunds, and late-payment consent continue using existing backend endpoints and rules. Payment statuses remain visible through the existing record/detail components.
+- Added centralized dark tokens using the requested palette: main `#121714`, sidebar `#171F1B`, card/input `#202B25`, border `#354239`, primary text `#E8EEE9`, secondary text `#A5B2A9`, accent `#6FAF83`. The sidebar now has its own token; body, forms, charts, cards, and status colors consume shared theme variables. Existing localStorage persistence/bootstrap and toggle behavior are preserved.
+
+Files changed:
+- Frontend: `src/pages/owner/CategoriesPage.jsx`, new `src/components/CategoryImagePicker.jsx`, `src/utils/categoryImage.js`, `src/services/ownerManagementService.js`, `src/pages/customer/PaymentsPage.jsx`, new `src/utils/customerPayments.js`, `src/styles/global.css`, `test/categoryImage.test.js`, `test/customerPayments.test.js`, `test/theme.test.js`, `package.json`.
+- Backend: station-category service/controller/routes and `test/category-image.test.js`; `backend/test/payment-service.test.js` now also checks customer payment-history ownership filters.
+- Documentation: `DEVELOPMENT_PROGRESS.md`, `design.md`, `Architecture.md`, and the ordering of items in the `Schema.md` checklist.
+
+Verification:
+- Frontend `npm test` — passed, 22 tests. New coverage checks image MIME/size selection, create-then-upload and edit replacement/removal ordering, recovery details after upload failure, Customer payment initial-null/empty filters and payment/refund statuses, and the dark token palette/sidebar/input styling.
+- Frontend `npm run build` — passed; Vite transformed 156 modules.
+- Backend `node --test test/category-image.test.js test/payment-service.test.js test/sales-report.test.js test/station-management.test.js` — passed, 15 tests. Cases verify Owner-only photo removal, no remaining file, repeat removal, Customer history scoping to only the customer's reservations/sessions/holds, and rejection of another customer's outstanding-balance lookup.
+- `npx prisma validate` — passed. No Prisma field or migration was added for this follow-up.
+- Browser smoke tests against a temporary local mock API verified Owner category creation with an image preview, editing/replacing and removing an image; Customer Payments rendering for empty history and a 503 API error; the existing reservation advance link; a Customer facility image; and PlaySphere/controller branding on Login and Registration. Dark colors were inspected in the browser (`#121714` body, `#171F1B` sidebar, `#202B25` card), the preference survived refresh, and 390 px views had no horizontal overflow with the mobile theme toggle and opened sidebar brand visible.
+- At the end of this follow-up, browser checks used a mock API and did not verify real backend payment data or database-backed uploads. The Phase 9 section below records the subsequent real-API browser checks and the current database status.
+
+Remaining limitations/manual verification:
+- The configured development database now reports up to date; the dedicated `playsphere_phase7_test` database still lacks migration `20261202120000_add_station_category_image_name`. Apply the existing migration to that confirmed test database only through an explicitly approved migration step.
+- Real authenticated data loading for Customer Payments, cross-customer denial, and database-backed category upload/removal remain to be verified after the intended database migrations and a provisioned test account are available. Backend unit/API tests confirm role checks and ownership predicates.
+- With the intended API running and migrations applied: sign in as Owner; create a category with an image, edit it and replace the image, then remove it; confirm placeholders and updated images in customer and employee station/category views. Sign in as Customer; open My payments, review empty/populated statuses and payment details, then use Reservations to create a hold and submit a transaction reference; verify late-payment consent remains available for an eligible own payment. Confirm another Customer cannot read that payment via direct API request.
+- Check light/dark mode on login, all three role shells, category forms/previews, Customer Payments, tables, dialogs, and reports. At a 390 px viewport check the theme control and PlaySphere/controller branding fit and verify the preference survives a refresh.
+- No migration was applied during this task. Development data was not modified; temporary integration-test fixture accounts were cleaned from the dedicated test database. No existing payment, reservation, pricing, or session rule was changed.
+
+## Phase 9 — Final Integration and System Verification
+
+Integration checks and findings:
+- Confirmed the frontend Axios client is configured for the local Express API and the browser can make cross-origin requests to it. Against the real Express app and configured development database, `/api/health` returned 200; unauthenticated `/api/users/me`, `/api/categories`, and `/api/reports/sales?period=daily` returned 401.
+- In the real browser, an invalid login reached the API and displayed its `Invalid email or password` response without a page exception. A deliberately expired token was rejected, removed from session storage, and redirected to `/login`. Registration renders, but no registration was submitted because that would write to the development database.
+- No source integration regression was identified or changed in this phase. Successful login, role-specific application workflows, Customer payment data, and database-backed category image operations could not be exercised without provisioned test accounts.
+
+Database and backend verification:
+- `npx prisma migrate status` against the configured development database `Playsphereai` reported **Database schema is up to date!** No migration was applied.
+- The dedicated database URL was verified to resolve to `playsphere_phase7_test` before running database tests. Its migration status shows only `20261202120000_add_station_category_image_name` pending. Reservation and gaming-session integration tests fail when fixture creation selects the missing `StationCategory.imageName` column; both tests clean up their temporary fixture accounts. A post-run check found zero recent integration-test fixture accounts remaining.
+- Backend `npm test` cannot use its default configuration because `backend/.env.test` and `TEST_DATABASE_URL` are absent. After verifying the dedicated test database identity and supplying its URL only to the test process, 40 tests ran: 38 passed and 2 PostgreSQL integration tests failed for the missing category-image migration above. No test was weakened or skipped to obtain a pass.
+- `npx prisma validate` and `npx prisma generate` — passed. Backend pure/unit and authorization tests passed in the full run; existing reservation and session integration workflows remain blocked by the test schema.
+
+Frontend and browser verification:
+- Frontend `npm test` — 22 passed. `npm run build` — passed (156 modules).
+- Real browser used the actual local Vite frontend and Express backend, not a mock API. Login and Registration showed PlaySphere branding/controller icon. Login was checked at 390, 768, and 1280 px with no horizontal overflow; Registration was checked at the same widths, with no overflow at 390 px. Dark preference survived refresh and the computed page background was `rgb(18, 23, 20)`.
+- No uncaught browser page exceptions occurred. The browser console showed expected HTTP 401 resource errors from intentional invalid-login and expired-token checks.
+- Authenticated Owner, Employee, and Customer dashboards and their operational workflows were not verified in the browser because no test credentials are provisioned. The previous mock-API smoke checks are UI-only and are not treated as real integration verification.
+
+Remaining Phase 9 blockers/manual steps:
+- Apply the existing category-image migration to the confirmed dedicated test database through the approved manual migration process, then rerun the full guarded backend suite. The development database is already up to date; do not apply migrations there as part of this verification.
+- Provide or provision appropriate non-production Owner, Employee, and Customer test accounts, then verify their successful login/logout, role navigation, reservation/session/payment/refund flows, image upload/view/removal, report charts, and profile workflows against the real backend.
+- Category image files use local filesystem storage at `backend/uploads/category-images/`; deployments must provide durable persistent storage, and multiple backend instances must share it.
+- **Phase 9 is not complete and PlaySphere is not ready for final demonstration** until the dedicated test database is aligned and successful authenticated real-backend role/workflow verification is completed.
+
+## Station Category Descriptions
+
+Implemented:
+- Added nullable `StationCategory.description`, stored as `VARCHAR(500)`, while preserving the existing `imageName` column and image upload flow. Existing categories remain valid with a null description.
+- Added exactly one additive migration: `20261202202400_add_station_category_description`. It adds only the nullable description column and was not applied.
+- Category create, edit, list, and detail APIs now accept/return descriptions. Server validation trims descriptions, stores empty or whitespace-only values as null, and rejects non-text or values longer than 500 characters. Existing Owner-only write permissions are unchanged; authenticated Employee and Customer reads retain their existing authorization.
+- Owner create/edit forms now include the labeled multiline Category Description field, a 500-character limit/counter, validation feedback, and prefilled existing content. Clearing a description submits null. Category image previews/uploads and rate/name fields remain integrated.
+- Customer facility cards and dashboard category cards, Employee station/category views and staff category summaries, and the Owner category list display nonempty descriptions without reserving empty space when absent.
+
+Files changed:
+- Backend: `prisma/schema/station-category.prisma`; `prisma/migrations/20261202202400_add_station_category_description/migration.sql`; station-category validation/service; `test/station-management.test.js`.
+- Frontend: new `src/components/CategoryDescription.jsx`, `CategoryDescriptionField.jsx`, and `src/utils/categoryDescription.js`; updated Owner categories, Customer facilities, Employee stations, dashboard record lists, management validation, owner category API service, shared styles, category image flow test, and package test script.
+- Documentation: `Schema.md`, `DEVELOPMENT_PROGRESS.md`; PRD and Plan status notes now distinguish the previously verified database state from the new unapplied migration.
+
+Verification:
+- Backend `node --test test/station-management.test.js test/category-image.test.js test/payment-service.test.js test/sales-report.test.js` — 15 passed, 0 failed. Includes description create/optional null, response inclusion, add/update/clear, 500-character validation, and unchanged Owner-only writes/authorized reads; image and related regressions also passed.
+- Frontend `npm test` — 25 passed, 0 failed. Added description normalization, empty clearing, maximum length, edit prefilling, empty display helper, and retained image/create/update flow coverage.
+- Frontend `npm run build` — passed; Vite transformed 159 modules.
+- `npx prisma validate` and `npx prisma generate` — passed.
+- `npx prisma migrate status` — confirmed only `20261202202400_add_station_category_description` is pending on configured development database `Playsphereai`. No migration was applied and no category/station records were modified.
+
+Manual step:
+- After confirming the intended database, manually apply the existing migration from `backend/` with `npx prisma migrate deploy`, then run `npx prisma generate`. Do not reset the database or apply the migration automatically.
+
+## Coordinated Booking, Customer Lookup, Operations, Billing, and Reporting Update — 2026-12-03
+
+Implemented in the current worktree:
+- Public and registered-customer booking pages support another booking without
+  releasing an existing active hold. Guest references (up to ten) and the
+  latest registered-customer hold are restored from browser session storage.
+  Active, expired, and completed references remain inspectable; an old hold no
+  longer permanently blocks a new booking.
+- Hold creation uses stable idempotency keys across safe retries and guards
+  repeated clicks. Guest retry metadata stores a keyed HMAC fingerprint rather
+  than guest name/contact. The backend verifies that a reused key belongs to
+  the same request and guest token. Existing ten-minute expiry, 30% advance,
+  station locking, overlap protection, and hashed guest access tokens remain.
+  Public responses do not expose guest contact details or payment history.
+- Registered customers have an optional normalized contact number at
+  registration/profile update. Staff-only lookup searches registered customers
+  by case-insensitive email or normalized contact number, and groups guest
+  reservations, holds, and sessions by guest name/contact. Empty and multiple
+  matches are supported; public routes do not expose customer search.
+- Staff reservation creation selects a registered customer from search results
+  while guest creation remains available. Staff session creation can select an
+  eligible confirmed reservation or a searched customer for walk-in sessions;
+  guest walk-ins remain supported. The backend revalidates reservation status,
+  station, expiry, and session constraints.
+- Staff payment collection searches registered customers or guests, then
+  selects a returned reservation/session/hold record instead of entering IDs.
+  The UI shows station/category, scheduled time, total, paid, outstanding,
+  payment status, and pending verification. Backend allocation and balances
+  remain authoritative; partial payments, advances, verification, refunds,
+  and the completed-session payment handoff remain supported.
+- Owner-managed café opening/closing times are stored in `BusinessHours` and
+  validated in `Asia/Dhaka`. Public browsing includes category descriptions,
+  photos/fallbacks, BDT rates, station availability, and booking actions.
+- Session completion uses the snapshotted hourly rate and 30-minute billing
+  blocks, rounds the final charge down to BDT 5, and applies reservation
+  advances, allocations, and processed refunds. Owner reporting attributes net
+  revenue to saved category snapshots.
+
+Schema and migration:
+- Added nullable `User.contactNumber` and normalized guest-contact snapshot
+  fields in additive migration
+  `20261203162500_add_customer_contact_lookup`. Existing users are preserved;
+  contact numbers are optional.
+- The worktree also contains additive migrations
+  `20261202120000_add_station_category_image_name`,
+  `20261202202400_add_station_category_description`, and
+  `20261203104100_business_hours_guest_booking_session_billing`.
+- None of these four migrations was applied during this continuation. No
+  database connection, reset, or migration command was made. The main
+  `Playsphereai` database was not accessed. Integration tests require the
+  separately configured `TEST_DATABASE_URL` and `TEST_DATABASE_HOST`, and the
+  hard guard must confirm `playsphere_phase7_test` before any database test.
+
+Verification:
+- Backend non-database suite: 58 passed, 0 failed. PostgreSQL integration
+  files were excluded; this does not verify database-backed/concurrency cases.
+- Backend `npm test`: safely refused before connecting because
+  `TEST_DATABASE_URL` is not configured for `playsphere_phase7_test`.
+- Frontend `npm test`: 33 passed, 0 failed.
+- Frontend `npm run build`: passed.
+- Backend Prisma 7.10.1 `npx prisma validate` and `npx prisma generate`:
+  passed. `git diff --check` and changed JavaScript syntax checks passed.
+- Integration tests for guest hold concurrency/expiry, reservations, sessions,
+  payments, and refunds remain unverified until the dedicated test database is
+  configured and confirmed by the existing safety guard.
+
+Remaining manual verification: configure and verify the exact dedicated test
+database identity, apply pending migrations only to that database through the
+approved process, and rerun the guarded integration suite. Then exercise
+Owner, Employee, registered-customer, and guest reservation/session/payment
+flows against the real application, including hold expiry/reuse, duplicate
+submissions, and payment verification/refund behavior.
+
+## Customer and guest search workflow correction
+
+- Fixed staff search submission by removing the nested search form, preventing
+  Enter-key submission of the containing workflow form, and using explicit
+  non-submit search and result buttons. Search remains in the current page and
+  presents loading, error, empty, and multiple-result states.
+- Fixed Bangladesh phone matching by normalizing input and searching compatible
+  canonical, national, and local digit forms against the existing string-valued
+  `User.contactNumber`.
+- Extended staff lookup results with eligible guest reservations and relevant
+  active/completed sessions. Session selection now supports registered and
+  guest searches, walk-ins, and eligible confirmed reservations; the backend
+  rechecks reservation eligibility when starting a session.
+- Reservation creation and payment collection use search results for selecting
+  identities and payment records. Payment balances and allocations remain
+  backend-calculated.
+- This correction required no schema change and created no migration. The
+  existing pending contact-lookup migration was not modified or applied.
+
+Verification for this correction:
+- Frontend `npm test`: 35 passed, 0 failed.
+- Frontend `npm run build`: passed.
+- Isolated backend customer lookup tests: 4 passed, 0 failed; backend changed
+  JavaScript syntax checks passed.
+- Backend `npm test`: stopped at the existing safety guard because
+  `TEST_DATABASE_URL` is not configured for `playsphere_phase7_test`. No
+  database connection or guard bypass was attempted.
+- Browser verification with a local mocked API exercised registered/guest
+  search, Enter and button submission, reservation/session/payment selection,
+  and loading/error/empty/multiple-result states. It did not verify real
+  backend/database integration.
+
+Remaining workflow verification: configure the dedicated test database and
+rerun the guarded backend suite. Then, as OWNER and EMPLOYEE, repeat customer
+and guest lookups against the real API; create/select reservations; start
+registered, guest-reservation, and walk-in sessions; and select/collect
+payments. Confirm partial allocations, pending verification, and the automatic
+session-completion payment handoff against backend-returned balances.

@@ -19,6 +19,32 @@ test('customers cannot record, verify, transfer, or refund payments', async () =
   await assert.rejects(service.processRefund(customer, 'payment-1', {}), { statusCode: 403 });
 });
 
+test('pending-verification count includes submitted proofs but excludes fully refunded late proofs', async () => {
+  let actualWhere;
+  const service = createPaymentService({
+    payment: {
+      async count({ where }) {
+        actualWhere = where;
+        return 2;
+      },
+    },
+  });
+  assert.equal(await service.pendingVerificationCount({ id: 'employee-1', role: 'EMPLOYEE' }), 2);
+  assert.deepEqual(actualWhere, {
+    OR: [
+      { verificationStatus: 'PENDING' },
+      {
+        verificationStatus: 'LATE_MANUAL_HANDLING',
+        status: { not: 'REFUNDED' },
+      },
+    ],
+  });
+  await assert.rejects(
+    service.pendingVerificationCount({ id: 'customer-1', role: 'CUSTOMER' }),
+    { statusCode: 403 },
+  );
+});
+
 test('refund requests require a positive amount, supported method, reason, and idempotency key', () => {
   const refund = validateRefund({
     amount: '12.50',
@@ -71,6 +97,52 @@ test('customer payment lookup is scoped to the owning reservation, session, or h
       { session: { customerId: 'customer-1' } },
       { hold: { customerId: 'customer-1' } },
     ],
+  });
+});
+
+test('customer payment history list is scoped to the owning reservation, session, or hold', async () => {
+  let actualWhere;
+  const service = createPaymentService({
+    payment: {
+      async findMany({ where }) {
+        actualWhere = where;
+        return [];
+      },
+    },
+  });
+  assert.deepEqual(
+    await service.listPayments({ id: 'customer-2', role: 'CUSTOMER' }),
+    [],
+  );
+  assert.deepEqual(actualWhere, {
+    OR: [
+      { reservation: { customerId: 'customer-2' } },
+      { session: { customerId: 'customer-2' } },
+      { hold: { customerId: 'customer-2' } },
+    ],
+  });
+});
+
+test('customer cannot request an outstanding balance for another customer reservation', async () => {
+  let actualWhere;
+  const service = createPaymentService({
+    reservation: {
+      async findFirst({ where }) {
+        actualWhere = where;
+        return null;
+      },
+    },
+  });
+  await assert.rejects(
+    service.outstanding(
+      { id: 'customer-2', role: 'CUSTOMER' },
+      { reservationId: 'private-reservation' },
+    ),
+    { statusCode: 404 },
+  );
+  assert.deepEqual(actualWhere, {
+    id: 'private-reservation',
+    customerId: 'customer-2',
   });
 });
 

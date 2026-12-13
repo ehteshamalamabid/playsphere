@@ -94,6 +94,11 @@ The phrase “as permitted” means employee permissions must be configurable or
 | FR-05 | Employee Management | Owner can create, manage, and deactivate employee accounts. |
 | FR-06 | Account Status | Accounts support active and inactive states. |
 
+Registered customers may optionally provide a contact number at registration
+or add/update it in their profile. OWNER/EMPLOYEE users can search registered
+customers by case-insensitive email or normalized contact number; this lookup
+is staff-only and is not exposed as a public search endpoint.
+
 ### 5.2 Gaming station management
 
 | ID | Requirement | Description |
@@ -147,6 +152,13 @@ Phase 7 additionally requires:
 - Payment statuses are calculated from verified allocations and processed refunds; individual verification state is separate.
 - OWNER/EMPLOYEE can record and verify payments and approve refunds. Customers can see only their own records and submit proof for their own holds. Guest financial records are staff-only.
 - Late payments remain preserved for manual refund or, only with customer consent, application to a new reservation. Payments are never silently transferred.
+
+Staff reservation, session, and payment workflows use customer search and
+selection rather than requiring staff to enter internal customer, reservation,
+or session identifiers. Guest search uses the guest name/contact recorded on
+reservations, holds, and sessions; it does not create guest accounts. Payment
+context, balances, advances, and allocations are resolved and validated by
+the backend.
 
 ### 5.6 Dashboard and reporting
 
@@ -314,14 +326,62 @@ Phase 7 decisions supersede its omissions:
   30% of the reservation's locked estimate; staff manually verify online
   references; multiple payments, allocations, refunds, cancellation/no-show
   forfeiture, and café-initiated cancellation refunds follow the rules in §5.5.
-- **Implemented in backend source:** the payment, hold, allocation, refund,
-  ownership, and audit workflows are present.
-- **Awaiting database integration verification:** the additive Phase 7 Prisma
-  migration has not been applied. PostgreSQL payment workflows and concurrency
-  behavior must not be described as verified until the migration is approved
-  and the integration tests execute successfully.
+- **Approved booking and operations policies:** café hours are configured in
+  `Asia/Dhaka`; public category browsing, availability checks, and guest
+  reservations do not require an account. Guest booking requires name/contact,
+  a ten-minute hold, and the same 30% advance and manual verification as an
+  account booking. Guest access is token-protected and public responses omit
+  guest identity and payment history.
+- **Approved reservation and billing policies:** confirmed intervals are
+  exclusive per station and transactionally protected against overlap.
+  `NO_SHOW` is allowed only after start time and before a session begins.
+  Sessions bill in 30-minute blocks using the saved hourly rate, round partial
+  blocks up, and floor the final charge to the nearest lower BDT 5. The larger
+  actual/current versus estimated block count determines a projected bill;
+  completed charges are preserved.
+- **Implemented in source:** public category cards and guest/account booking,
+  owner business-hours settings, station reservation indicators, secure
+  reservation/payment workflows, completion-to-payment handoff, completed
+  session history, payment-verification navigation indicator, customer
+  payment error/empty states, and owner category-revenue reporting.
+- **Database and verification status (2026-12-03):** additive migration
+  `20261203104100_business_hours_guest_booking_session_billing` is present and
+  unapplied. The existing category-image and category-description migrations
+  remain intact and unapplied in this worktree. No database was connected to
+  or modified for this task. The guarded database suite was not run because
+  `TEST_DATABASE_URL` and `TEST_DATABASE_HOST` are not configured; do not infer
+  integration-test success from unit tests. Prisma validation/client
+  generation passed; 52 backend non-database tests and 29 frontend tests
+  passed, and the frontend production build passed.
 - **Future work:** notification delivery and actual payment-gateway integration
   are not part of Phase 7. No external gateway is integrated.
+
+### 13.4 Customer discovery and staff workflow update
+
+- Registered-customer contact numbers are nullable and normalized on write;
+  existing customers are not required to provide one.
+- Staff search supports case-insensitive email and Bangladesh contact numbers
+  with or without the national leading zero or `+880` country code. Search
+  works from Enter or the Search button without submitting an enclosing
+  reservation/session form or navigating away.
+- Staff can create reservations for a searched customer or a previously
+  recorded guest, start sessions from eligible confirmed customer/guest
+  reservations or registered/guest walk-ins, and collect payments after
+  selecting a customer/guest and their reservation/session.
+- Search results expose only staff-authorized identity data and show eligible
+  reservations plus relevant active/completed sessions. The session/payment
+  lookup supplies balances from the backend; staff do not enter record IDs or
+  calculate amounts in the browser.
+- Guest booking holds remain independent ten-minute holds. Multiple guest
+  bookings can be created over time; an active hold remains recoverable after
+  refresh and is not released when another booking is started. Repeated hold
+  requests are idempotent, while the backend continues to enforce overlap,
+  expiry, advance, allocation, and payment rules.
+- Additive migration
+  `20261203162500_add_customer_contact_lookup` is present and pending; it has
+  not been applied to the main database. Database-backed integration
+  verification remains blocked until the dedicated test database is safely
+  configured and aligned with the pending schema migrations.
 
 Other product decisions not covered by these approvals must be tracked
 separately; the payment methods and advance-payment rules are not undecided.

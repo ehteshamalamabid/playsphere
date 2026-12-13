@@ -20,6 +20,17 @@ function validateName(value) {
   return value.trim();
 }
 
+function validateDescription(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'Category description must be text');
+  }
+  if (value.length > 500) {
+    throw new HttpError(400, 'Category description must be 500 characters or fewer');
+  }
+  return value.trim() || null;
+}
+
 function validateRate(value) {
   if (
     typeof value !== 'string' ||
@@ -36,18 +47,22 @@ function validateRate(value) {
 
 export function validateCategoryCreate(body) {
   requireObject(body);
-  rejectUnknownFields(body, ['name', 'baseHourlyRate']);
+  rejectUnknownFields(body, ['name', 'description', 'baseHourlyRate']);
   return {
     name: validateName(body.name),
+    description: validateDescription(body.description),
     baseHourlyRate: validateRate(body.baseHourlyRate),
   };
 }
 
 export function validateCategoryUpdate(body) {
   requireObject(body);
-  rejectUnknownFields(body, ['name', 'baseHourlyRate']);
+  rejectUnknownFields(body, ['name', 'description', 'baseHourlyRate']);
   const changes = {};
   if (Object.hasOwn(body, 'name')) changes.name = validateName(body.name);
+  if (Object.hasOwn(body, 'description')) {
+    changes.description = validateDescription(body.description);
+  }
   if (Object.hasOwn(body, 'baseHourlyRate')) {
     changes.baseHourlyRate = validateRate(body.baseHourlyRate);
   }

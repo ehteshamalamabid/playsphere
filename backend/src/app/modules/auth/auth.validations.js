@@ -1,4 +1,5 @@
 import { HttpError } from '../../utils/httpError.js';
+import { validateContactNumber } from '../../lib/contactNumber.js';
 
 function requireObject(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -56,11 +57,14 @@ function validateCredentials(body, fields) {
 
 export function validateRegistration(body) {
   requireObject(body);
-  rejectUnknownFields(body, ['name', 'email', 'password']);
+  rejectUnknownFields(body, ['name', 'email', 'password', 'contactNumber']);
   return {
     name: validateName(body.name),
     email: validateEmail(body.email),
     password: validatePassword(body.password),
+    ...(body.contactNumber === undefined
+      ? {}
+      : { contactNumber: validateContactNumber(body.contactNumber) }),
   };
 }
 
@@ -74,7 +78,7 @@ export function validateEmployeeCreation(body) {
 
 export function validateAccountUpdate(body, { requireCurrentPassword = false } = {}) {
   requireObject(body);
-  const allowedFields = ['name', 'email', 'password'];
+  const allowedFields = ['name', 'email', 'password', 'contactNumber'];
   if (requireCurrentPassword) {
     allowedFields.push('currentPassword');
   }
@@ -83,6 +87,9 @@ export function validateAccountUpdate(body, { requireCurrentPassword = false } =
   const update = {};
   if (Object.hasOwn(body, 'name')) update.name = validateName(body.name);
   if (Object.hasOwn(body, 'email')) update.email = validateEmail(body.email);
+  if (Object.hasOwn(body, 'contactNumber')) {
+    update.contactNumber = validateContactNumber(body.contactNumber);
+  }
   if (Object.hasOwn(body, 'password')) update.password = validatePassword(body.password);
   if (Object.hasOwn(body, 'currentPassword')) {
     update.currentPassword = validatePassword(body.currentPassword);

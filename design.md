@@ -219,3 +219,51 @@ Do not interpret these design choices as requirements stated in the PRD.
 - [ ] Forms show useful validation messages.
 - [ ] Layout works on desktop and mobile.
 - [ ] Restricted data/actions are not exposed through the UI or API.
+
+## 10. Implemented appearance and identity
+
+- The visible application identity is **PlaySphere**, with a compact inline SVG
+  game-controller mark used in the sidebar and authentication screens.
+- Shared design tokens provide light and dark palettes. Dark mode uses
+  `#121714` main, `#171F1B` sidebar, and `#202B25` card/input surfaces;
+  `#354239` borders; `#E8EEE9` primary text; `#A5B2A9` secondary text; and
+  `#6FAF83` restrained green accents. Text, borders, form controls, status
+  pills, and chart series use theme tokens. Dark primary actions use
+  `#4B7858` with a `#3F684B` hover state for readable off-white button text.
+- The authenticated header includes an accessible light/dark switch. The
+  choice is stored as `PlaySphere-theme` in local storage and is restored by an
+  early document script to reduce theme flash.
+- Category photos use a consistent 16:9 crop with `object-fit: cover`; a
+  neutral placeholder is used when no photo is available.
+- Owner sales charts use responsive SVG rather than an additional chart
+  dependency. Verified gross allocations, processed refunds, and net
+  collections are visually distinct and use BDT (`৳`) labels. Daily/hourly,
+  weekly/daily, and monthly/date labels follow the Asia/Dhaka calendar.
+
+## 11. Theme and reporting accessibility
+
+- Theme toggles and reporting-period controls have accessible names and state.
+- Chart series have a visible legend, BDT-formatted axes, and point tooltips;
+  activity totals remain available above the plot.
+- Missing chart data produces a zero-total empty state rather than invented
+  values. Status indicators retain text labels in both themes.
+
+Category image upload and replacement controls use the same JPEG/PNG/WebP
+selection and preview pattern in both Owner create and edit forms. The server
+enforces the format and 5 MB limit; Owners can remove an existing image while
+editing. Images retain a 16:9 crop.
+
+## 12. Customer search and booking continuity
+
+- Staff workflows provide a search field for registered customers by email or
+  contact number and for guests by name/contact. Results show identifying
+  information to distinguish multiple matches and clearly identify guests or
+  inactive accounts.
+- Reservation and session screens display the selected customer and eligible
+  confirmed reservations, including station, category, and scheduled times.
+- Payment collection displays each selected customer's reservation/session
+  context, total, paid amount, outstanding balance, payment status, and
+  pending-verification status before staff records a payment.
+- Guest booking references remain private to the browser session. A clear
+  “Book another reservation” action preserves the existing hold; an expired
+  or completed hold does not block a new booking.

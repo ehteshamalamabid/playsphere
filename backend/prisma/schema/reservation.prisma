@@ -7,9 +7,11 @@ model Reservation {
   endAt              DateTime
   hourlyRateSnapshot Decimal?  @db.Decimal(12, 2)
   estimatedCost      Decimal?  @db.Decimal(12, 2)
+  categoryNameSnapshot String? @db.VarChar(100)
   status             String
   guestName          String?
   guestContact       String?
+  guestContactNormalized String? @db.VarChar(100)
   cancelledAt        DateTime?
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
@@ -26,4 +28,5 @@ model Reservation {
   @@index([stationId, startAt, endAt, status])
   @@index([customerId, startAt])
   @@index([createdById])
+  @@index([guestContactNormalized])
 }

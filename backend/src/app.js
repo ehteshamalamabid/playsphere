@@ -18,6 +18,13 @@ import { createGamingSessionRouter } from './app/modules/gamingSession/gamingSes
 import { createGamingSessionService } from './app/modules/gamingSession/gamingSession.services.js';
 import { createPaymentRouter } from './app/modules/payment/payment.route.js';
 import { createPaymentService } from './app/modules/payment/payment.services.js';
+import { createSalesReportRouter } from './app/modules/reporting/salesReport.route.js';
+import { createSalesReportService } from './app/modules/reporting/salesReport.service.js';
+import { createBusinessHoursRouter } from './app/modules/businessHours/businessHours.route.js';
+import { createBusinessHoursService } from './app/modules/businessHours/businessHours.service.js';
+import { createPublicRouter } from './app/modules/public/public.route.js';
+import { createCustomerLookupRouter } from './app/modules/customerLookup/customerLookup.route.js';
+import { createCustomerLookupService } from './app/modules/customerLookup/customerLookup.service.js';
 import healthRoutes from './app/routes/health.route.js';
 
 const app = express();
@@ -32,18 +39,21 @@ app.use(express.urlencoded({ extended: true }));
 
 const authenticate = createAuthenticate(prisma);
 const paymentService = createPaymentService(prisma);
+const categoryService = createStationCategoryService(prisma);
+const stationService = createStationService(prisma);
+const reservationService = createReservationService(prisma, paymentService);
 
 app.use(healthRoutes);
 app.use('/api/auth', createAuthRouter(createAuthService(prisma)));
 app.use('/api/users', createUserRouter(createUserService(prisma), authenticate));
 app.use(
   '/api/categories',
-  createStationCategoryRouter(createStationCategoryService(prisma), authenticate),
+  createStationCategoryRouter(categoryService, authenticate),
 );
-app.use('/api/stations', createStationRouter(createStationService(prisma), authenticate));
+app.use('/api/stations', createStationRouter(stationService, authenticate));
 app.use(
   '/api/reservations',
-  createReservationRouter(createReservationService(prisma, paymentService), authenticate),
+  createReservationRouter(reservationService, authenticate),
 );
 app.use(
   '/api/sessions',
@@ -52,6 +62,28 @@ app.use(
 app.use(
   '/api/payments',
   createPaymentRouter(createPaymentService(prisma), authenticate),
+);
+app.use(
+  '/api/reports',
+  createSalesReportRouter(createSalesReportService(prisma), authenticate),
+);
+app.use(
+  '/api/settings/business-hours',
+  createBusinessHoursRouter(createBusinessHoursService(prisma), authenticate),
+);
+app.use(
+  '/api/public',
+  createPublicRouter({
+    prisma,
+    categoryService,
+    stationService,
+    reservationService,
+    paymentService,
+  }),
+);
+app.use(
+  '/api/customers',
+  createCustomerLookupRouter(createCustomerLookupService(prisma), authenticate),
 );
 
 app.use(notFoundHandler);

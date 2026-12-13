@@ -39,7 +39,36 @@ export async function isPhase7SchemaReady(transaction) {
     SELECT
       to_regclass('"ReservationHold"') IS NOT NULL
       AND to_regclass('"PaymentAllocation"') IS NOT NULL
-      AND to_regclass('"PaymentAction"') IS NOT NULL AS ready
+      AND to_regclass('"PaymentAction"') IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'ReservationHold' AND column_name = 'requestKey'
+      )
+      AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'ReservationHold' AND column_name = 'guestAccessTokenHash'
+      )
+      AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'ReservationHold' AND column_name = 'categoryNameSnapshot'
+      )
+      AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'Reservation' AND column_name = 'categoryNameSnapshot'
+      )
+      AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'Payment' AND column_name = 'requestKey'
+      )
+      AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'GamingSession' AND column_name = 'billableBlocks'
+      )
+      AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'GamingSession' AND column_name = 'calculatedCharge'
+      )
+      AND to_regclass('"BusinessHours"') IS NOT NULL AS ready
   `;
   return result.ready;
 }

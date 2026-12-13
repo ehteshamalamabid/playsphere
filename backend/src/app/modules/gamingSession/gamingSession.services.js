@@ -19,12 +19,18 @@ const sessionSelect = {
   endedById: true,
   guestName: true,
   guestContact: true,
+  guestContactNormalized: true,
   startAt: true,
   endAt: true,
   estimatedEndAt: true,
   durationSeconds: true,
   durationMinutes: true,
   appliedHourlyRate: true,
+  categoryNameSnapshot: true,
+  actualBillableBlocks: true,
+  estimatedBillableBlocks: true,
+  billableBlocks: true,
+  calculatedCharge: true,
   totalCharge: true,
   status: true,
   createdAt: true,
@@ -34,6 +40,7 @@ const sessionSelect = {
       id: true,
       stationNumber: true,
       status: true,
+      category: { select: { name: true } },
     },
   },
   customer: {
@@ -51,8 +58,10 @@ const sessionSelect = {
       customerId: true,
       guestName: true,
       guestContact: true,
+      guestContactNormalized: true,
       hourlyRateSnapshot: true,
       estimatedCost: true,
+      categoryNameSnapshot: true,
     },
   },
 };
@@ -64,6 +73,59 @@ function reservationOverlapWhere(stationId, startAt, endAt, excludedReservationI
     startAt: { lt: endAt },
     endAt: { gt: startAt },
     ...(excludedReservationId ? { id: { not: excludedReservationId } } : {}),
+  };
+}
+
+function presentSession(session, now = new Date()) {
+  if (!session) return session;
+  const sessionEnd = session.status === 'COMPLETED' ? session.endAt : now;
+  if (!session.appliedHourlyRate || !sessionEnd) {
+    return { ...session, billing: null };
+  }
+  if (session.status === 'COMPLETED' && session.billableBlocks === null) {
+    return {
+      ...session,
+      billing: {
+        policy: 'HISTORICAL',
+        appliedHourlyRate: session.appliedHourlyRate,
+        startAt: session.startAt,
+        actualEndAt: session.endAt,
+        estimatedEndAt: session.estimatedEndAt,
+        finalAmount: session.totalCharge,
+      },
+    };
+  }
+  const amounts = session.status === 'COMPLETED'
+    ? {
+        actualBlocks: session.actualBillableBlocks,
+        estimatedBlocks: session.estimatedBillableBlocks,
+        billableBlocks: session.billableBlocks,
+        calculatedCharge: session.calculatedCharge,
+        totalCharge: session.totalCharge,
+        chargeBasis: session.estimatedBillableBlocks !== null &&
+          session.estimatedBillableBlocks > session.actualBillableBlocks ? 'ESTIMATED' : 'ACTUAL',
+      }
+    : calculateSessionAmounts(
+        session.startAt,
+        sessionEnd,
+        session.appliedHourlyRate,
+        session.estimatedEndAt,
+      );
+  return {
+    ...session,
+    billing: {
+      policy: '30_MINUTE_BLOCKS',
+      appliedHourlyRate: session.appliedHourlyRate,
+      startAt: session.startAt,
+      actualEndAt: sessionEnd,
+      estimatedEndAt: session.estimatedEndAt,
+      actualBlocks: amounts.actualBlocks,
+      estimatedBlocks: amounts.estimatedBlocks,
+      billableBlocks: amounts.billableBlocks,
+      chargeBasis: amounts.chargeBasis,
+      calculatedCharge: amounts.calculatedCharge,
+      finalAmount: amounts.totalCharge,
+    },
   };
 }
 
@@ -112,13 +174,23 @@ async function getSessionReservation(transaction, reservationId, stationId) {
       customerId: true,
       guestName: true,
       guestContact: true,
+      guestContactNormalized: true,
       status: true,
+      endAt: true,
+      session: { select: { id: true } },
       hourlyRateSnapshot: true,
+      categoryNameSnapshot: true,
     },
   });
   if (!reservation) throw new HttpError(404, 'Reservation not found');
   if (reservation.status !== 'CONFIRMED') {
     throw new HttpError(409, 'Only confirmed reservations can start a session');
+  }
+  if (reservation.endAt.getTime() <= Date.now()) {
+    throw new HttpError(409, 'An expired reservation cannot start a session');
+  }
+  if (reservation.session) {
+    throw new HttpError(409, 'Reservation already has a session');
   }
   if (reservation.stationId !== stationId) {
     throw new HttpError(409, 'Reservation does not belong to this station');
@@ -149,6 +221,7 @@ async function getSessionReservation(transaction, reservationId, stationId) {
     customerId: null,
     guestName: reservation.guestName,
     guestContact: reservation.guestContact,
+    guestContactNormalized: reservation.guestContactNormalized,
   };
 }
 
@@ -214,6 +287,7 @@ export function createGamingSessionService(prisma, paymentService) {
           let customerId = null;
           let guestName = null;
           let guestContact = null;
+          let guestContactNormalized = null;
           let reservationId = null;
           let reservationHourlyRate = null;
 
@@ -227,6 +301,7 @@ export function createGamingSessionService(prisma, paymentService) {
             customerId = linked.customerId;
             guestName = linked.guestName;
             guestContact = linked.guestContact;
+            guestContactNormalized = linked.guestContactNormalized;
             reservationId = linked.reservation.id;
             reservationHourlyRate = linked.hourlyRateSnapshot;
           } else if (input.customerId) {
@@ -234,6 +309,7 @@ export function createGamingSessionService(prisma, paymentService) {
           } else {
             guestName = input.guestName;
             guestContact = input.guestContact ?? null;
+            guestContactNormalized = input.guestContactNormalized ?? null;
           }
 
           const conflict = await findReservationConflict(
@@ -248,10 +324,15 @@ export function createGamingSessionService(prisma, paymentService) {
           }
 
           let appliedHourlyRate;
+          let categoryNameSnapshot;
           if (reservationHourlyRate) {
             appliedHourlyRate = new Prisma.Decimal(
               reservationHourlyRate.toString(),
             );
+            categoryNameSnapshot = (await transaction.reservation.findUnique({
+              where: { id: reservationId },
+              select: { categoryNameSnapshot: true },
+            })).categoryNameSnapshot;
           } else {
             const lockedCategory = await lockStationCategoryRow(
               transaction,
@@ -265,7 +346,7 @@ export function createGamingSessionService(prisma, paymentService) {
               select: {
                 hourlyRateOverride: true,
                 category: {
-                  select: { baseHourlyRate: true },
+                  select: { baseHourlyRate: true, name: true },
                 },
               },
             });
@@ -276,6 +357,7 @@ export function createGamingSessionService(prisma, paymentService) {
                 pricingStation.category.baseHourlyRate
               ).toString(),
             );
+            categoryNameSnapshot = pricingStation.category.name;
           }
           if (!appliedHourlyRate.isFinite() || !appliedHourlyRate.greaterThan(0)) {
             throw new HttpError(409, 'Station has no valid positive hourly rate');
@@ -289,9 +371,11 @@ export function createGamingSessionService(prisma, paymentService) {
               startedById: actor.id,
               guestName,
               guestContact,
+              guestContactNormalized,
               startAt: startedAt,
               estimatedEndAt: input.estimatedEndAt,
               appliedHourlyRate,
+              categoryNameSnapshot,
               status: 'ACTIVE',
             },
             select: sessionSelect,
@@ -309,23 +393,54 @@ export function createGamingSessionService(prisma, paymentService) {
     },
 
     async listActiveSessions(filters = {}) {
-      return prisma.gamingSession.findMany({
+      const sessions = await prisma.gamingSession.findMany({
         where: { ...filters, status: 'ACTIVE' },
         select: sessionSelect,
         orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
       });
+      return sessions.map((session) => presentSession(session));
     },
 
     async listSessionHistory(filters = {}) {
-      return prisma.gamingSession.findMany({
+      const sessions = await prisma.gamingSession.findMany({
         where: { ...filters, status: 'COMPLETED' },
         select: sessionSelect,
         orderBy: [{ endAt: 'desc' }, { id: 'desc' }],
       });
+      return sessions.map(presentSession);
+    },
+
+    async listCompletedSessions(actor, filters) {
+      const where = { ...filters.where, status: 'COMPLETED' };
+      const [sessions, total] = await Promise.all([
+        prisma.gamingSession.findMany({
+          where,
+          select: sessionSelect,
+          orderBy: [{ endAt: 'desc' }, { id: 'desc' }],
+          skip: (filters.page - 1) * filters.pageSize,
+          take: filters.pageSize,
+        }),
+        prisma.gamingSession.count({ where }),
+      ]);
+      const balances = paymentService?.getSessionBalanceSummaries
+        ? await paymentService.getSessionBalanceSummaries(actor, sessions)
+        : {};
+      return {
+        sessions: sessions.map((session) => ({
+          ...presentSession(session),
+          paymentBalance: balances[session.id] ?? null,
+        })),
+        pagination: {
+          page: filters.page,
+          pageSize: filters.pageSize,
+          total,
+          totalPages: Math.ceil(total / filters.pageSize),
+        },
+      };
     },
 
     async getSession(sessionId) {
-      return getSessionOrThrow(sessionId);
+      return presentSession(await getSessionOrThrow(sessionId));
     },
 
     async updateEstimatedEnd(sessionId, input) {
@@ -407,6 +522,7 @@ export function createGamingSessionService(prisma, paymentService) {
               reservationId: true,
               startAt: true,
               appliedHourlyRate: true,
+              estimatedEndAt: true,
             },
           });
           if (!session) throw new HttpError(409, 'Only active sessions can be completed');
@@ -419,18 +535,23 @@ export function createGamingSessionService(prisma, paymentService) {
           }
 
           const endedAt = new Date();
-          const { durationMinutes, totalCharge } = calculateSessionAmounts(
+          const amounts = calculateSessionAmounts(
             session.startAt,
             endedAt,
             session.appliedHourlyRate,
+            session.estimatedEndAt,
           );
           const updatedSession = await transaction.gamingSession.updateMany({
             where: { id: session.id, status: 'ACTIVE' },
             data: {
               status: 'COMPLETED',
               endAt: endedAt,
-              durationMinutes,
-              totalCharge,
+              durationMinutes: amounts.durationMinutes,
+              actualBillableBlocks: amounts.actualBlocks,
+              estimatedBillableBlocks: amounts.estimatedBlocks,
+              billableBlocks: amounts.billableBlocks,
+              calculatedCharge: amounts.calculatedCharge,
+              totalCharge: amounts.totalCharge,
               endedById: actor.id,
             },
           });
@@ -465,9 +586,10 @@ export function createGamingSessionService(prisma, paymentService) {
             where: { id: session.id },
             select: sessionSelect,
           });
+          const result = presentSession(completed);
           return paymentSummary
-            ? { ...completed, aggregatePaymentStatus: paymentSummary.summary.status }
-            : completed;
+            ? { ...result, aggregatePaymentStatus: paymentSummary.summary.status }
+            : result;
         }),
       );
     },

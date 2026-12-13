@@ -1,6 +1,25 @@
 import { Prisma } from '@prisma/client';
 import { HttpError } from '../../utils/httpError.js';
 
+function presentCategory(category) {
+  if (!category) return category;
+  const updatedAt = category.updatedAt instanceof Date
+    ? category.updatedAt.getTime()
+    : Date.parse(category.updatedAt);
+  return {
+    id: category.id,
+    name: category.name,
+    description: category.description ?? null,
+    baseHourlyRate: category.baseHourlyRate,
+    isActive: category.isActive,
+    createdAt: category.createdAt,
+    updatedAt: category.updatedAt,
+    imageUrl: category.imageName
+      ? `/api/categories/${encodeURIComponent(category.id)}/image?v=${updatedAt}`
+      : null,
+  };
+}
+
 export function createStationCategoryService(prisma) {
   async function getCategoryOrThrow(categoryId) {
     const category = await prisma.stationCategory.findUnique({
@@ -11,24 +30,27 @@ export function createStationCategoryService(prisma) {
   }
 
   return {
-    async createCategory({ name, baseHourlyRate }) {
-      return prisma.stationCategory.create({
+    async createCategory({ name, description, baseHourlyRate }) {
+      const category = await prisma.stationCategory.create({
         data: {
           name,
+          description,
           baseHourlyRate: new Prisma.Decimal(baseHourlyRate),
         },
       });
+      return presentCategory(category);
     },
 
     async getCategories(filters) {
-      return prisma.stationCategory.findMany({
+      const categories = await prisma.stationCategory.findMany({
         where: filters,
         orderBy: { name: 'asc' },
       });
+      return categories.map(presentCategory);
     },
 
     async getCategory(categoryId) {
-      return getCategoryOrThrow(categoryId);
+      return presentCategory(await getCategoryOrThrow(categoryId));
     },
 
     async updateCategory(categoryId, changes) {
@@ -37,18 +59,64 @@ export function createStationCategoryService(prisma) {
       if (data.baseHourlyRate !== undefined) {
         data.baseHourlyRate = new Prisma.Decimal(data.baseHourlyRate);
       }
-      return prisma.stationCategory.update({
+      const category = await prisma.stationCategory.update({
         where: { id: categoryId },
         data,
       });
+      return presentCategory(category);
     },
 
     async setCategoryActive(categoryId, isActive) {
       await getCategoryOrThrow(categoryId);
-      return prisma.stationCategory.update({
+      const category = await prisma.stationCategory.update({
         where: { id: categoryId },
         data: { isActive },
       });
+      return presentCategory(category);
+    },
+
+    async getCategoryImageName(categoryId) {
+      const category = await getCategoryOrThrow(categoryId);
+      if (!category.imageName) throw new HttpError(404, 'Category image not found');
+      return category.imageName;
+    },
+
+    async getPublicCategoryImageName(categoryId) {
+      const category = await prisma.stationCategory.findFirst({
+        where: { id: categoryId, isActive: true },
+        select: { imageName: true },
+      });
+      if (!category?.imageName) throw new HttpError(404, 'Category image not found');
+      return category.imageName;
+    },
+
+    async setCategoryImage(categoryId, imageName) {
+      const existing = await getCategoryOrThrow(categoryId);
+      const previousImageName = existing.imageName;
+      const category = await prisma.stationCategory.update({
+        where: { id: categoryId },
+        data: { imageName },
+      });
+      return {
+        category: presentCategory(category),
+        previousImageName,
+      };
+    },
+
+    async clearCategoryImage(categoryId) {
+      const existing = await getCategoryOrThrow(categoryId);
+      if (!existing.imageName) {
+        return { category: presentCategory(existing), previousImageName: null };
+      }
+      const previousImageName = existing.imageName;
+      const category = await prisma.stationCategory.update({
+        where: { id: categoryId },
+        data: { imageName: null },
+      });
+      return {
+        category: presentCategory(category),
+        previousImageName,
+      };
     },
   };
 }

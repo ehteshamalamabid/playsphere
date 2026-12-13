@@ -5,6 +5,7 @@ import express from 'express';
 import { Prisma } from '@prisma/client';
 import { test } from 'node:test';
 import { prisma, disconnectPrisma } from './support/testDatabase.js';
+import { configureIntegrationBusinessHours } from './support/businessHoursFixture.js';
 import { createAuthenticate } from '../src/app/middleware/authenticate.js';
 import { errorHandler, notFoundHandler } from '../src/app/middleware/errorHandler.js';
 import { createReservationRouter } from '../src/app/modules/reservation/reservation.route.js';
@@ -14,15 +15,33 @@ import { createPaymentService } from '../src/app/modules/payment/payment.service
 import { signAccessToken } from '../src/app/utils/jwt.js';
 
 function futureSlot(offsetMinutes, durationMinutes = 30) {
-  const startAt = new Date(Date.now() + offsetMinutes * 60 * 1000);
+  const now = new Date();
+  const dhakaDateParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Dhaka',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const dhakaDate = Object.fromEntries(
+    dhakaDateParts
+      .filter(({ type }) => type !== 'literal')
+      .map(({ type, value }) => [type, Number(value)]),
+  );
+  const nextDhakaMidnightUtc = Date.UTC(
+    dhakaDate.year,
+    dhakaDate.month - 1,
+    dhakaDate.day + 1,
+  ) - 6 * 60 * 60 * 1000;
+  const startAt = new Date(nextDhakaMidnightUtc + offsetMinutes * 60 * 1000);
   const endAt = new Date(startAt.getTime() + durationMinutes * 60 * 1000);
   return { startAt, endAt };
 }
 
-async function request(baseUrl, path, { method = 'GET', body, token } = {}) {
+async function request(baseUrl, path, { method = 'GET', body, token, headers: extraHeaders } = {}) {
   const headers = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (token) headers.authorization = `Bearer ${token}`;
+  Object.assign(headers, extraHeaders);
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers,
@@ -74,8 +93,11 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
     payments: [],
   };
   let server;
+  let restoreBusinessHours;
 
   try {
+    restoreBusinessHours = await configureIntegrationBusinessHours(prisma);
+
     for (const [name, role] of [
       ['Reservation Owner', 'OWNER'],
       ['Reservation Employee', 'EMPLOYEE'],
@@ -130,6 +152,7 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
     const duplicateReferenceStation = await createStation();
     const rejectedPaymentStation = await createStation();
     const holdConcurrencyStation = await createStation();
+    const guestRepeatStation = await createStation();
     const latePaymentStation = await createStation();
     const lateTargetStation = await createStation();
     const cafeCancellationStation = await createStation();
@@ -218,6 +241,51 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
       return response;
     };
 
+    const guestRequestKey = `guest-request-${randomUUID()}`;
+    const guestAccessToken = `guest-access-${randomUUID()}-${randomUUID()}`;
+    const firstGuestSlot = futureSlot(390);
+    const firstGuestInput = {
+      stationId: guestRepeatStation.id,
+      guestName: 'Repeat Booking Guest',
+      guestContact: '01712345678',
+      guestContactNormalized: '8801712345678',
+      startAt: firstGuestSlot.startAt,
+      endAt: firstGuestSlot.endAt,
+    };
+    const firstGuestHold = await paymentService.createGuestHold(
+      firstGuestInput,
+      guestRequestKey,
+      guestAccessToken,
+    );
+    fixture.holds.push(firstGuestHold.id);
+    const retriedGuestHold = await paymentService.createGuestHold(
+      firstGuestInput,
+      guestRequestKey,
+      guestAccessToken,
+    );
+    assert.equal(retriedGuestHold.id, firstGuestHold.id);
+
+    const secondGuestSlot = futureSlot(420);
+    const secondGuestHold = await paymentService.createGuestHold(
+      {
+        ...firstGuestInput,
+        startAt: secondGuestSlot.startAt,
+        endAt: secondGuestSlot.endAt,
+      },
+      `guest-request-${randomUUID()}`,
+      `guest-access-${randomUUID()}-${randomUUID()}`,
+    );
+    fixture.holds.push(secondGuestHold.id);
+    assert.notEqual(secondGuestHold.id, firstGuestHold.id);
+    await assert.rejects(
+      paymentService.createGuestHold(
+        firstGuestInput,
+        `guest-overlap-${randomUUID()}`,
+        `guest-access-${randomUUID()}-${randomUUID()}`,
+      ),
+      { statusCode: 409 },
+    );
+
     assert.equal((await request(baseUrl, '/api/reservations')).status, 401);
 
     const overridePriceSlot = futureSlot(360, 45);
@@ -231,7 +299,11 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
         endAt: overridePriceSlot.endAt.toISOString(),
       },
     });
-    assert.equal(overridePriceCreate.status, 201);
+    assert.equal(
+      overridePriceCreate.status,
+      201,
+      `Reservation creation failed: ${JSON.stringify(overridePriceCreate.body, null, 2)}`,
+    );
     const overridePriceReservation = overridePriceCreate.body.data.reservation;
     fixture.reservations.push(overridePriceReservation.id);
     assert.equal(
@@ -314,9 +386,11 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
     });
     assert.equal(directCustomerReservation.status, 403);
 
+    const holdRequestKey = `customer-hold-${randomUUID()}`;
     const holdCreate = await request(baseUrl, '/api/payments/holds', {
       method: 'POST',
       token: customerToken,
+      headers: { 'idempotency-key': holdRequestKey },
       body: {
         stationId: availableStation.id,
         startAt: ownSlot.startAt.toISOString(),
@@ -326,6 +400,30 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
     assert.equal(holdCreate.status, 201);
     const holdId = holdCreate.body.data.hold.id;
     fixture.holds.push(holdId);
+    const duplicateHoldCreate = await request(baseUrl, '/api/payments/holds', {
+      method: 'POST',
+      token: customerToken,
+      headers: { 'idempotency-key': holdRequestKey },
+      body: {
+        stationId: availableStation.id,
+        startAt: ownSlot.startAt.toISOString(),
+        endAt: ownSlot.endAt.toISOString(),
+      },
+    });
+    assert.equal(duplicateHoldCreate.status, 201);
+    assert.equal(duplicateHoldCreate.body.data.hold.id, holdId);
+    const differentHoldSlot = futureSlot(90);
+    const reusedHoldKey = await request(baseUrl, '/api/payments/holds', {
+      method: 'POST',
+      token: customerToken,
+      headers: { 'idempotency-key': holdRequestKey },
+      body: {
+        stationId: availableStation.id,
+        startAt: differentHoldSlot.startAt.toISOString(),
+        endAt: differentHoldSlot.endAt.toISOString(),
+      },
+    });
+    assert.equal(reusedHoldKey.status, 409);
     assert.equal(
       Date.parse(holdCreate.body.data.hold.expiresAt) - Date.parse(holdCreate.body.data.hold.createdAt),
       600000,
@@ -346,6 +444,8 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
       '1.50',
     );
     assert.equal(submittedPayment.body.data.payment.verificationStatus, 'PENDING');
+    const repeatedProof = await submitProof(holdId, customerToken, 'BKASH', paymentReference);
+    assert.equal(repeatedProof.status, 409);
 
     const customerVerifyAttempt = await request(
       baseUrl,
@@ -644,12 +744,16 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
       body: {
         stationId: guestPaymentStation.id,
         guestName: 'Payment Guest',
-        guestContact: 'guest-payment-contact',
+       guestContact: '01712345679',
         startAt: guestPaymentSlot.startAt.toISOString(),
         endAt: guestPaymentSlot.endAt.toISOString(),
       },
     });
-    assert.equal(guestPaymentHoldResponse.status, 201);
+    assert.equal(
+  guestPaymentHoldResponse.status,
+  201,
+  `Guest payment hold creation failed: ${JSON.stringify(guestPaymentHoldResponse.body, null, 2)}`
+);
     const guestPaymentHoldId = guestPaymentHoldResponse.body.data.hold.id;
     fixture.holds.push(guestPaymentHoldId);
     const guestPaymentProof = await submitProof(guestPaymentHoldId, employeeToken);
@@ -996,7 +1100,7 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
       body: {
         stationId: guestStation.id,
         guestName: 'Test Guest',
-        guestContact: 'test-contact',
+        guestContact: '01712345680',
         startAt: guestSlot.startAt.toISOString(),
         endAt: guestSlot.endAt.toISOString(),
       },
@@ -1019,7 +1123,7 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
       { token: ownerToken },
     );
     assert.equal(guestReadByOwner.status, 200);
-    assert.equal(guestReadByOwner.body.data.reservation.guestContact, 'test-contact');
+   assert.equal(guestReadByOwner.body.data.reservation.guestContact, '01712345680');
     const ownerCancellation = await request(
       baseUrl,
       `/api/reservations/${guestCreate.body.data.reservation.id}/cancel`,
@@ -1033,7 +1137,7 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
       token: ownerToken,
       body: {
         stationId: guestStation.id,
-        guestContact: 'contact-only',
+        guestContact: '01712345680',
         startAt: futureSlot(300).startAt.toISOString(),
         endAt: futureSlot(300).endAt.toISOString(),
       },
@@ -1322,7 +1426,11 @@ test('reservation API enforces policies, availability, access, and PostgreSQL lo
         });
       }
     } finally {
-      await disconnectPrisma();
+      try {
+        await restoreBusinessHours?.();
+      } finally {
+        await disconnectPrisma();
+      }
     }
   }
 });

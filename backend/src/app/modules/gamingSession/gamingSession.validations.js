@@ -1,4 +1,5 @@
 import { HttpError } from '../../utils/httpError.js';
+import { validateContactNumber } from '../../lib/contactNumber.js';
 import {
   rejectUnknownFields,
   requireObject,
@@ -90,7 +91,10 @@ export function validateSessionStart(body) {
 
   session.guestName = validateGuestName(body.guestName);
   const guestContact = validateGuestContact(body.guestContact);
-  if (guestContact !== undefined) session.guestContact = guestContact;
+  if (guestContact !== undefined) {
+    session.guestContact = guestContact;
+    session.guestContactNormalized = validateContactNumber(guestContact, 'guestContact');
+  }
   return session;
 }
 
@@ -132,4 +136,77 @@ export function validateSessionHistoryFilters(query) {
     };
   }
   return filters;
+}
+
+function parseCafeDate(value, fieldName, addDay = false) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HttpError(400, `${fieldName} must be a cafe-local date in YYYY-MM-DD format`);
+  }
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    throw new HttpError(400, `${fieldName} is not a valid date`);
+  }
+  if (addDay) date.setUTCDate(date.getUTCDate() + 1);
+  return new Date(date.getTime() - 6 * 60 * 60 * 1000);
+}
+
+function parsePageNumber(value, fieldName, defaultValue, maximum) {
+  if (value === undefined) return defaultValue;
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) {
+    throw new HttpError(400, `${fieldName} must be a positive integer`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
+    throw new HttpError(400, `${fieldName} must be between 1 and ${maximum}`);
+  }
+  return parsed;
+}
+
+export function validateCompletedSessionFilters(query) {
+  rejectUnknownFields(query, ['search', 'fromDate', 'toDate', 'page', 'pageSize']);
+  const page = parsePageNumber(query.page, 'page', 1, 1000000);
+  const pageSize = parsePageNumber(query.pageSize, 'pageSize', 20, 50);
+  if (query.search !== undefined && typeof query.search !== 'string') {
+    throw new HttpError(400, 'search must be a string');
+  }
+  const search = query.search === undefined ? '' : query.search.trim();
+  if (search.length > 100) throw new HttpError(400, 'search must be at most 100 characters');
+
+  const from = query.fromDate === undefined
+    ? undefined
+    : parseCafeDate(query.fromDate, 'fromDate');
+  const to = query.toDate === undefined
+    ? undefined
+    : parseCafeDate(query.toDate, 'toDate', true);
+  if (from && to && from.getTime() >= to.getTime()) {
+    throw new HttpError(400, 'fromDate must be earlier than or equal to toDate');
+  }
+
+  return {
+    page,
+    pageSize,
+    where: {
+      ...(search
+        ? {
+            OR: [
+              { guestName: { contains: search, mode: 'insensitive' } },
+              { customer: { is: { name: { contains: search, mode: 'insensitive' } } } },
+            ],
+          }
+        : {}),
+      ...(from || to
+        ? {
+            endAt: {
+              ...(from ? { gte: from } : {}),
+              ...(to ? { lt: to } : {}),
+            },
+          }
+        : {}),
+    },
+  };
 }

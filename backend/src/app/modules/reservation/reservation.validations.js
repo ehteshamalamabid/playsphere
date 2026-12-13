@@ -1,4 +1,5 @@
 import { HttpError } from '../../utils/httpError.js';
+import { validateContactNumber } from '../../lib/contactNumber.js';
 import {
   rejectUnknownFields,
   requireObject,
@@ -41,6 +42,37 @@ function validateGuestContact(value) {
   return value.trim();
 }
 
+function normalizedGuestContact(contact) {
+  return contact === undefined ? undefined : validateContactNumber(contact, 'guestContact');
+}
+
+export function validateGuestReservationCreate(body) {
+  requireObject(body);
+  rejectUnknownFields(body, [
+    'stationId',
+    'startAt',
+    'endAt',
+    'guestName',
+    'guestContact',
+  ]);
+  if (body.guestName === undefined || body.guestContact === undefined) {
+    throw new HttpError(400, 'Guest name and contact number are required');
+  }
+  const contact = validateGuestContact(body.guestContact);
+  if (!contact || !/^\+?[\d\s()-]{7,24}$/.test(contact) ||
+      contact.replace(/\D/g, '').length < 7 ||
+      contact.replace(/\D/g, '').length > 15) {
+    throw new HttpError(400, 'guestContact must be a valid phone number');
+  }
+  return {
+    stationId: validateId(body.stationId, 'stationId'),
+    ...validateInterval(body.startAt, body.endAt),
+    guestName: validateGuestName(body.guestName),
+    guestContact: contact,
+    guestContactNormalized: normalizedGuestContact(contact),
+  };
+}
+
 export function validateReservationCreate(body, role) {
   requireObject(body);
   const fields =
@@ -73,7 +105,10 @@ export function validateReservationCreate(body, role) {
 
   reservation.guestName = validateGuestName(body.guestName);
   const guestContact = validateGuestContact(body.guestContact);
-  if (guestContact !== undefined) reservation.guestContact = guestContact;
+  if (guestContact !== undefined) {
+    reservation.guestContact = guestContact;
+    reservation.guestContactNormalized = normalizedGuestContact(guestContact);
+  }
   return reservation;
 }
 

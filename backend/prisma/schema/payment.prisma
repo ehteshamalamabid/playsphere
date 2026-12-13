@@ -3,8 +3,9 @@ model Payment {
   reservationId        String?
   sessionId            String?
   holdId               String?
-  recordedById         String
+  recordedById         String?
   verifiedById         String?
+  requestKey           String?                   @unique
   amount               Decimal                   @db.Decimal(12, 2)
   method               String
   kind                 PaymentKind               @default(ADJUSTMENT)
@@ -20,7 +21,7 @@ model Payment {
   reservation Reservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
   session     GamingSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
   hold        ReservationHold? @relation(fields: [holdId], references: [id], onDelete: Restrict)
-  recordedBy  User @relation("PaymentRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  recordedBy  User? @relation("PaymentRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
   verifiedBy  User? @relation("PaymentVerifiedBy", fields: [verifiedById], references: [id], onDelete: Restrict)
   allocations PaymentAllocation[]
   refunds     PaymentRefund[]
@@ -40,12 +41,15 @@ model ReservationHold {
   id                 String               @id @default(cuid())
   stationId          String
   customerId         String?
-  createdById        String
+  createdById        String?
   reservationId      String?              @unique
+  requestKey         String?              @unique
+  guestAccessTokenHash String?            @unique
   startAt            DateTime
   endAt              DateTime
   hourlyRateSnapshot Decimal              @db.Decimal(12, 2)
   estimatedCost      Decimal              @db.Decimal(12, 2)
+  categoryNameSnapshot String?            @db.VarChar(100)
   advanceAmount      Decimal              @db.Decimal(12, 2)
   status             ReservationHoldStatus @default(ACTIVE)
   expiresAt          DateTime
@@ -53,12 +57,13 @@ model ReservationHold {
   cancelledAt        DateTime?
   guestName          String?
   guestContact       String?
+  guestContactNormalized String? @db.VarChar(100)
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
 
   station      Station @relation(fields: [stationId], references: [id], onDelete: Restrict)
   customer     User? @relation("ReservationHoldCustomer", fields: [customerId], references: [id], onDelete: SetNull)
-  createdBy    User @relation("ReservationHoldCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdBy    User? @relation("ReservationHoldCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   reservation  Reservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
   payments     Payment[]
   actions      PaymentAction[]
@@ -66,6 +71,7 @@ model ReservationHold {
   @@index([stationId, startAt, endAt, status])
   @@index([customerId, status])
   @@index([expiresAt, status])
+  @@index([guestContactNormalized])
 }
 
 model PaymentAllocation {
@@ -115,7 +121,7 @@ model PaymentAction {
   refundId      String?
   reservationId String?
   sessionId     String?
-  actorId       String
+  actorId       String?
   action        PaymentActionType
   details       String?
   createdAt     DateTime          @default(now())
@@ -125,7 +131,7 @@ model PaymentAction {
   refund      PaymentRefund? @relation(fields: [refundId], references: [id], onDelete: Restrict)
   reservation Reservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
   session     GamingSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
-  actor       User @relation("PaymentActionActor", fields: [actorId], references: [id], onDelete: Restrict)
+  actor       User? @relation("PaymentActionActor", fields: [actorId], references: [id], onDelete: Restrict)
 
   @@index([paymentId, createdAt])
   @@index([holdId, createdAt])

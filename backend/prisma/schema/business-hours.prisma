@@ -1,0 +1,6 @@
+model BusinessHours {
+  id        String   @id @default("cafe")
+  opensAt   String   @db.VarChar(5)
+  closesAt  String   @db.VarChar(5)
+  updatedAt DateTime @updatedAt
+}

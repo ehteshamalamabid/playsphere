@@ -10,6 +10,7 @@ import {
   lockReservationRow,
 } from '../../lib/paymentLock.js';
 import { calculateReservationEstimatedCost } from './reservation.pricing.js';
+import { assertWithinBusinessHours } from '../../lib/businessHours.js';
 
 const reservationSelect = (includeGuestDetails) => ({
   id: true,
@@ -20,6 +21,7 @@ const reservationSelect = (includeGuestDetails) => ({
   endAt: true,
   hourlyRateSnapshot: true,
   estimatedCost: true,
+  categoryNameSnapshot: true,
   status: true,
   cancelledAt: true,
   createdAt: true,
@@ -37,6 +39,7 @@ const reservationSelect = (includeGuestDetails) => ({
       name: true,
     },
   },
+  session: { select: { id: true, status: true } },
 });
 
 function canViewGuestDetails(role) {
@@ -53,6 +56,7 @@ function overlapWhere(stationId, startAt, endAt) {
 }
 
 async function evaluateAvailability(prisma, { stationId, startAt, endAt }) {
+  await assertWithinBusinessHours(prisma, startAt, endAt);
   const station = await prisma.station.findUnique({
     where: { id: stationId },
     select: { id: true, status: true },
@@ -90,7 +94,10 @@ async function evaluateAvailability(prisma, { stationId, startAt, endAt }) {
   });
   if (conflict) return { available: false, reason: 'RESERVATION_CONFLICT' };
   const phase7Ready = await isPhase7SchemaReady(prisma);
-  const activeHold = phase7Ready ? await prisma.reservationHold.findFirst({
+  if (!phase7Ready) {
+    throw new HttpError(503, 'Required booking and payment migrations have not been applied');
+  }
+  const activeHold = await prisma.reservationHold.findFirst({
     where: {
       stationId,
       status: 'ACTIVE',
@@ -99,7 +106,7 @@ async function evaluateAvailability(prisma, { stationId, startAt, endAt }) {
       endAt: { gt: startAt },
     },
     select: { id: true },
-  }) : null;
+  });
   if (activeHold) return { available: false, reason: 'RESERVATION_CONFLICT' };
   return { available: true };
 }
@@ -173,7 +180,7 @@ export function createReservationService(prisma, paymentService) {
         }
         const category = await transaction.stationCategory.findUnique({
           where: { id: station.categoryId },
-          select: { baseHourlyRate: true },
+          select: { baseHourlyRate: true, name: true },
         });
         if (!category) throw new HttpError(404, 'Station category not found');
 
@@ -199,9 +206,11 @@ export function createReservationService(prisma, paymentService) {
               endAt: input.endAt,
               hourlyRateSnapshot,
               estimatedCost,
+              categoryNameSnapshot: category.name,
               status: 'CONFIRMED',
               guestName: input.guestName ?? null,
               guestContact: input.guestContact ?? null,
+              guestContactNormalized: input.guestContactNormalized ?? null,
             },
             select: reservationSelect(canViewGuestDetails(actor.role)),
           });
@@ -372,12 +381,12 @@ export function createReservationService(prisma, paymentService) {
         if (existing.startAt.getTime() >= Date.now()) {
           throw new HttpError(409, 'Reservation cannot be marked as no-show before its scheduled start');
         }
-        const activeLinkedSession = await transaction.gamingSession.findFirst({
-          where: { reservationId, status: 'ACTIVE' },
+        const linkedSession = await transaction.gamingSession.findFirst({
+          where: { reservationId },
           select: { id: true },
         });
-        if (activeLinkedSession) {
-          throw new HttpError(409, 'Reservation with an active gaming session cannot be marked as no-show');
+        if (linkedSession) {
+          throw new HttpError(409, 'Reservation with a started gaming session cannot be marked as no-show');
         }
         const marked = await transaction.reservation.updateMany({
           where: { id: reservationId, status: 'CONFIRMED' },
