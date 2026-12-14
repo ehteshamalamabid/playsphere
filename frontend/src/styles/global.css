@@ -1620,10 +1620,6 @@ select:focus-visible {
   border-radius: 0;
 }
 
-.public-category-card > .category-image--placeholder {
-  min-height: 12rem;
-}
-
 .public-category-card__body {
   align-items: flex-end;
   padding: var(--space-5);
@@ -1815,6 +1811,11 @@ select:focus-visible {
   margin-bottom: 0;
 }
 
+.sales-chart {
+  width: 100%;
+  min-width: 0;
+}
+
 .sales-period-switch {
   display: flex;
   flex-wrap: wrap;
@@ -1824,11 +1825,14 @@ select:focus-visible {
 .sales-chart__totals {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  min-width: 0;
   gap: var(--space-3);
 }
 
 .sales-chart__total {
   display: grid;
+  min-width: 0;
   gap: var(--space-1);
   padding: var(--space-3);
   border: 1px solid var(--color-border);
@@ -1846,6 +1850,8 @@ select:focus-visible {
 }
 
 .sales-chart__plot {
+  width: 100%;
+  min-width: 0;
   max-width: 100%;
   overflow-x: auto;
 }
@@ -2388,6 +2394,7 @@ select:focus-visible {
 
   .page-heading__actions {
     width: 100%;
+    flex-wrap: wrap;
   }
 
   .metric-grid {
@@ -2418,33 +2425,46 @@ select:focus-visible {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
   }
+}
 
-  @media (max-width: 700px) {
-    .public-site {
-      width: min(100% - 1.25rem, 76rem);
-    }
+@media (max-width: 700px) {
+  .public-site {
+    width: min(100% - 2rem, 76rem);
+  }
 
-    .public-header {
-      align-items: flex-start;
-    }
+  .public-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    padding-bottom: var(--space-3);
+  }
 
-    .public-header nav {
-      gap: var(--space-2);
-    }
+  .public-header nav {
+    gap: var(--space-2);
+    justify-content: flex-start;
+  }
 
-    .public-category-grid {
-      grid-template-columns: 1fr;
-    }
+  .public-category-grid {
+    grid-template-columns: 1fr;
+  }
 
-    .public-category-card__body,
-    .public-footer,
-    .public-section-heading {
-      align-items: flex-start;
-      flex-direction: column;
-    }
+  .public-category-card__body,
+  .public-footer,
+  .public-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 
-    .public-booking-content {
-      margin-top: var(--space-4);
-    }
+  .public-category-card p {
+    overflow-wrap: anywhere;
+  }
+
+  .public-booking-content {
+    margin-top: var(--space-4);
+  }
+}
+
+@media (max-width: 680px) {
+  .button--small {
+    min-height: 2.75rem;
   }
 }

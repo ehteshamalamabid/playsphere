@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authorize } from '../../middleware/authorize.js';
-import { validateBody } from '../../middleware/validateRequest.js';
+import { validateBody, validateQuery } from '../../middleware/validateRequest.js';
 import { validateId } from '../../utils/requestValidation.js';
 import { HttpError } from '../../utils/httpError.js';
 import { createPaymentController } from './payment.controller.js';
@@ -12,6 +12,7 @@ import {
   validateRefund,
   validateVerifyPayment,
   validateCustomerPaymentLookup,
+  validatePaymentListFilters,
 } from './payment.validations.js';
 import { validateReservationCreate } from '../reservation/reservation.validations.js';
 
@@ -49,7 +50,7 @@ export function createPaymentRouter(paymentService, authenticate) {
     next();
   }
 
-  router.get('/', controller.list);
+  router.get('/', validateQuery(validatePaymentListFilters), controller.list);
   router.get('/pending-verifications/count', authorize('OWNER', 'EMPLOYEE'), controller.pendingCount);
   router.get('/pending-verifications', authorize('OWNER', 'EMPLOYEE'), controller.pending);
   router.post('/expire-holds', authorize('OWNER', 'EMPLOYEE'), controller.expireHolds);

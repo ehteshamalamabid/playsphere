@@ -60,13 +60,20 @@ export default function AppShell() {
       return undefined;
     }
     let active = true;
-    const refresh = async () => {
-      try {
-        const count = await getPendingPaymentCount();
-        if (active) setPendingPaymentCount(count);
-      } catch (error) {
-        console.error('Unable to refresh pending payment verification count:', error);
-      }
+    let refreshRequest = null;
+    const refresh = () => {
+      if (refreshRequest) return refreshRequest;
+      refreshRequest = getPendingPaymentCount()
+        .then((count) => {
+          if (active) setPendingPaymentCount(count);
+        })
+        .catch((error) => {
+          console.error('Unable to refresh pending payment verification count:', error);
+        })
+        .finally(() => {
+          refreshRequest = null;
+        });
+      return refreshRequest;
     };
     const onFocus = () => { void refresh(); };
     const onPaymentsUpdated = () => { void refresh(); };
@@ -85,7 +92,7 @@ export default function AppShell() {
       window.removeEventListener('playsphere:payments-updated', onPaymentsUpdated);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [user.role]);
+  }, [user.id, user.role]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return undefined;

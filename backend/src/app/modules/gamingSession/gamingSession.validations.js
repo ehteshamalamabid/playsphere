@@ -117,12 +117,16 @@ export function validateActiveSessionFilters(query) {
 }
 
 export function validateSessionHistoryFilters(query) {
-  rejectUnknownFields(query, ['stationId', 'customerId', 'from', 'to']);
+  rejectUnknownFields(query, ['stationId', 'customerId', 'from', 'to', 'limit']);
   const filters = {};
   const stationId = validateOptionalFilterId(query, 'stationId');
   const customerId = validateOptionalFilterId(query, 'customerId');
+  const limit = query.limit === undefined
+    ? undefined
+    : parsePageNumber(query.limit, 'limit', 1, 50);
   if (stationId) filters.stationId = stationId;
   if (customerId) filters.customerId = customerId;
+  if (limit) filters.limit = limit;
 
   const from = query.from === undefined ? undefined : validateTimestamp(query.from, 'from');
   const to = query.to === undefined ? undefined : validateTimestamp(query.to, 'to');

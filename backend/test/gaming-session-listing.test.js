@@ -71,3 +71,25 @@ test('completed-session listing filters and paginates at the database and includ
     totalPages: 2,
   });
 });
+
+test('session history applies an optional bounded dashboard limit outside its filters', async () => {
+  let findQuery;
+  const service = createGamingSessionService({
+    gamingSession: {
+      async findMany(query) {
+        findQuery = query;
+        return [];
+      },
+    },
+  });
+
+  assert.deepEqual(
+    await service.listSessionHistory({ stationId: 'station-1', limit: 5 }),
+    [],
+  );
+  assert.deepEqual(findQuery.where, {
+    stationId: 'station-1',
+    status: 'COMPLETED',
+  });
+  assert.equal(findQuery.take, 5);
+});

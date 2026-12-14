@@ -136,6 +136,9 @@ test('estimate updates and history filters validate UTC timestamps and IDs', () 
       },
     },
   );
+  assert.equal(validateSessionHistoryFilters({ limit: '5' }).limit, 5);
+  assertBadRequest(() => validateSessionHistoryFilters({ limit: '0' }));
+  assertBadRequest(() => validateSessionHistoryFilters({ limit: '51' }));
   assertBadRequest(() =>
     validateSessionHistoryFilters({
       from: '2030-01-02T10:00:00Z',

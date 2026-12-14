@@ -13,7 +13,7 @@ export function createPaymentController(paymentService) {
       res.status(200).json({ status: 'success', data: { hold } });
     },
     list: async (req, res) => {
-      const payments = await paymentService.listPayments(req.user);
+      const payments = await paymentService.listPayments(req.user, req.validatedQuery);
       res.status(200).json({ status: 'success', data: { payments } });
     },
     get: async (req, res) => {

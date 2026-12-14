@@ -9,6 +9,19 @@ import { validateContactNumber } from '../../lib/contactNumber.js';
 
 const methods = ['CASH', 'BKASH', 'NAGAD', 'CARD', 'BANK_TRANSFER'];
 
+export function validatePaymentListFilters(query) {
+  rejectUnknownFields(query, ['limit']);
+  if (query.limit === undefined) return {};
+  if (typeof query.limit !== 'string' || !/^\d+$/.test(query.limit)) {
+    throw new HttpError(400, 'limit must be a positive integer');
+  }
+  const limit = Number(query.limit);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+    throw new HttpError(400, 'limit must be between 1 and 50');
+  }
+  return { limit };
+}
+
 function validateMethod(value) {
   if (!methods.includes(value)) {
     throw new HttpError(400, `method must be one of: ${methods.join(', ')}`);

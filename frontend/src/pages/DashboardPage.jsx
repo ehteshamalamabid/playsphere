@@ -27,7 +27,7 @@ const dashboardCopy = {
 
 export default function DashboardPage({ role }) {
   const { user } = useAuth();
-  const [data, setData] = useState(null);
+  const [data, setData] = useState({});
   const [loadError, setLoadError] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -37,11 +37,17 @@ export default function DashboardPage({ role }) {
     let active = true;
     setIsRefreshing(true);
     setLoadError('');
+    setData({});
 
-    fetchDashboardData(role)
-      .then((result) => {
-        if (active) setData(result);
-      })
+    fetchDashboardData(
+      role,
+      (sectionName, section) => {
+        if (active) {
+          setData((current) => ({ ...current, [sectionName]: section }));
+        }
+      },
+      user.id,
+    )
       .catch((error) => {
         if (active) setLoadError(getApiErrorMessage(error));
       })
@@ -79,8 +85,6 @@ export default function DashboardPage({ role }) {
           <p>Dashboard data could not be loaded: {loadError}</p>
           <Button type="button" onClick={retry}>Try again</Button>
         </div>
-      ) : !data ? (
-        <div className="dashboard-loading" role="status">Loading dashboard data…</div>
       ) : role === 'CUSTOMER' ? (
         <CustomerDashboard user={user} data={data} />
       ) : (

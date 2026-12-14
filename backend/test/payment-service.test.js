@@ -6,8 +6,17 @@ import {
   validateLatePaymentConsent,
   validateManualPayment,
   validateOnlineReference,
+  validatePaymentListFilters,
   validateRefund,
 } from '../src/app/modules/payment/payment.validations.js';
+
+test('payment list limits are optional, positive, and capped', () => {
+  assert.deepEqual(validatePaymentListFilters({}), {});
+  assert.deepEqual(validatePaymentListFilters({ limit: '5' }), { limit: 5 });
+  assert.throws(() => validatePaymentListFilters({ limit: '0' }), { statusCode: 400 });
+  assert.throws(() => validatePaymentListFilters({ limit: '51' }), { statusCode: 400 });
+  assert.throws(() => validatePaymentListFilters({ limit: '5.5' }), { statusCode: 400 });
+});
 
 test('customers cannot record, verify, transfer, or refund payments', async () => {
   const service = createPaymentService({});
@@ -121,6 +130,22 @@ test('customer payment history list is scoped to the owning reservation, session
       { hold: { customerId: 'customer-2' } },
     ],
   });
+});
+
+test('dashboard payment limit reduces rows without changing payment-list ordering', async () => {
+  let findQuery;
+  const service = createPaymentService({
+    payment: {
+      async findMany(query) {
+        findQuery = query;
+        return [];
+      },
+    },
+  });
+
+  await service.listPayments({ id: 'employee-1', role: 'EMPLOYEE' }, { limit: 5 });
+  assert.equal(findQuery.take, 5);
+  assert.deepEqual(findQuery.orderBy, { createdAt: 'desc' });
 });
 
 test('customer cannot request an outstanding balance for another customer reservation', async () => {

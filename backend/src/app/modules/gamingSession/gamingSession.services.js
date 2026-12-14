@@ -402,9 +402,11 @@ export function createGamingSessionService(prisma, paymentService) {
     },
 
     async listSessionHistory(filters = {}) {
+      const { limit, ...where } = filters;
       const sessions = await prisma.gamingSession.findMany({
-        where: { ...filters, status: 'COMPLETED' },
+        where: { ...where, status: 'COMPLETED' },
         select: sessionSelect,
+        ...(limit ? { take: limit } : {}),
         orderBy: [{ endAt: 'desc' }, { id: 'desc' }],
       });
       return sessions.map(presentSession);

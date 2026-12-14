@@ -1200,7 +1200,7 @@ export function createPaymentService(prisma) {
       }));
     },
 
-    async listPayments(actor) {
+    async listPayments(actor, filters = {}) {
       const where = actor.role === 'CUSTOMER'
         ? {
             OR: [
@@ -1213,6 +1213,7 @@ export function createPaymentService(prisma) {
       return prisma.payment.findMany({
         where,
         select: paymentSelect,
+        ...(filters.limit ? { take: filters.limit } : {}),
         orderBy: { createdAt: 'desc' },
       });
     },

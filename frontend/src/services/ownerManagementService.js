@@ -3,6 +3,7 @@ import { readCollection, readEntity } from './apiResponse.js';
 import { validateCategoryImageFile } from '../utils/categoryImage.js';
 import { normalizeCategoryDescription } from '../utils/categoryDescription.js';
 import { ACCESS_TOKEN_KEY } from '../utils/authStorage.js';
+import { invalidateDashboardCache } from './dashboardService.js';
 
 export async function getEmployees() {
   const response = await apiClient.get('/api/users/employees');
@@ -11,12 +12,16 @@ export async function getEmployees() {
 
 export async function createEmployee({ name, email, password }) {
   const response = await apiClient.post('/api/users/employees', { name, email, password });
-  return readEntity(response, 'user', 'employee');
+  const employee = readEntity(response, 'user', 'employee');
+  invalidateDashboardCache('employees');
+  return employee;
 }
 
 export async function updateEmployee(employeeId, { name, email }) {
   const response = await apiClient.patch(`/api/users/employees/${employeeId}`, { name, email });
-  return readEntity(response, 'user', 'employee');
+  const employee = readEntity(response, 'user', 'employee');
+  invalidateDashboardCache('employees');
+  return employee;
 }
 
 export async function setEmployeeStatus(employeeId, status) {
@@ -24,7 +29,9 @@ export async function setEmployeeStatus(employeeId, status) {
     `/api/users/employees/${employeeId}/status`,
     { status },
   );
-  return readEntity(response, 'user', 'employee');
+  const employee = readEntity(response, 'user', 'employee');
+  invalidateDashboardCache('employees');
+  return employee;
 }
 
 export async function getCategories() {

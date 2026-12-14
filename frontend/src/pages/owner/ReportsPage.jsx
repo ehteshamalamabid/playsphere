@@ -76,19 +76,6 @@ export default function ReportsPage() {
     return () => { active = false; };
   }, [range, reloadKey]);
 
-  if (loadError) {
-    return (
-      <ErrorState
-        inline
-        title="Reports are unavailable"
-        message={loadError}
-        actionLabel="Try again"
-        onAction={() => setReloadKey((key) => key + 1)}
-      />
-    );
-  }
-  if (!report) return <LoadingState inline label="Building operational report" />;
-
   return (
     <div className="page-stack">
       <PageHeading
@@ -123,6 +110,17 @@ export default function ReportsPage() {
           </>
         )}
       />
+      {loadError ? (
+        <ErrorState
+          inline
+          title="Operational summary is unavailable"
+          message={loadError}
+          actionLabel="Try again"
+          onAction={() => setReloadKey((key) => key + 1)}
+        />
+      ) : !report ? (
+        <LoadingState inline label="Building operational summary" />
+      ) : null}
       <section className="management-card sales-report-card" aria-labelledby="sales-report-title">
         <div className="management-card__heading sales-report-card__heading">
           <div>
@@ -166,80 +164,90 @@ export default function ReportsPage() {
           error={categoryReportError}
         />
       </section>
-      <div className="report-metrics">
-        <article className="metric-card">
-          <p className="metric-card__label">Verified payment records</p>
-          <p className="metric-card__value">{report.verifiedPaymentCount}</p>
-          <p className="metric-card__detail">{formatMoney(report.grossVerified)} recorded</p>
-        </article>
-        <article className="metric-card">
-          <p className="metric-card__label">Processed refunds</p>
-          <p className="metric-card__value">{report.processedRefundCount}</p>
-          <p className="metric-card__detail">{formatMoney(report.refunded)} recorded</p>
-        </article>
-        <article className="metric-card">
-          <p className="metric-card__label">Pending payment review</p>
-          <p className="metric-card__value">{report.pendingPaymentCount}</p>
-          <p className="metric-card__detail">Includes late payments requiring manual handling</p>
-        </article>
-        <article className="metric-card">
-          <p className="metric-card__label">Upcoming confirmed reservations</p>
-          <p className="metric-card__value">{report.upcomingReservationCount}</p>
-          <p className="metric-card__detail">All confirmed future reservations</p>
-        </article>
-      </div>
-      <div className="report-grid">
-        <section className="management-card" aria-labelledby="report-payments-title">
-          <div className="management-card__heading">
-            <div>
-              <h2 id="report-payments-title">Verified payment activity by method</h2>
-              <p>{report.verifiedPaymentCount} records · {formatMoney(report.grossVerified)} gross recorded</p>
-            </div>
+      {report && (
+        <>
+          <div className="report-metrics">
+            <article className="metric-card">
+              <p className="metric-card__label">Verified payment records</p>
+              <p className="metric-card__value">{report.verifiedPaymentCount}</p>
+              <p className="metric-card__detail">{formatMoney(report.grossVerified)} recorded</p>
+            </article>
+            <article className="metric-card">
+              <p className="metric-card__label">Processed refunds</p>
+              <p className="metric-card__value">{report.processedRefundCount}</p>
+              <p className="metric-card__detail">{formatMoney(report.refunded)} recorded</p>
+            </article>
+            <article className="metric-card">
+              <p className="metric-card__label">Pending payment review</p>
+              <p className="metric-card__value">{report.pendingPaymentCount}</p>
+              <p className="metric-card__detail">Includes late payments requiring manual handling</p>
+            </article>
+            <article className="metric-card">
+              <p className="metric-card__label">Upcoming confirmed reservations</p>
+              <p className="metric-card__value">{report.upcomingReservationCount}</p>
+              <p className="metric-card__detail">All confirmed future reservations</p>
+            </article>
           </div>
-          <SummaryRows items={report.paymentMethods} emptyMessage="No verified payments in this window." />
-        </section>
-        <section className="management-card" aria-labelledby="report-refunds-title">
-          <div className="management-card__heading">
-            <div>
-              <h2 id="report-refunds-title">Processed refunds by method</h2>
-              <p>{report.processedRefundCount} records · {formatMoney(report.refunded)} recorded</p>
-            </div>
+          <div className="report-grid">
+            <section className="management-card" aria-labelledby="report-payments-title">
+              <div className="management-card__heading">
+                <div>
+                  <h2 id="report-payments-title">Verified payment activity by method</h2>
+                  <p>{report.verifiedPaymentCount} records · {formatMoney(report.grossVerified)} gross recorded</p>
+                </div>
+              </div>
+              <SummaryRows items={report.paymentMethods} emptyMessage="No verified payments in this window." />
+            </section>
+            <section className="management-card" aria-labelledby="report-refunds-title">
+              <div className="management-card__heading">
+                <div>
+                  <h2 id="report-refunds-title">Processed refunds by method</h2>
+                  <p>{report.processedRefundCount} records · {formatMoney(report.refunded)} recorded</p>
+                </div>
+              </div>
+              <SummaryRows items={report.refundMethods} emptyMessage="No processed refunds in this window." />
+            </section>
+            <section className="management-card" aria-labelledby="report-sessions-title">
+              <div className="management-card__heading">
+                <div>
+                  <h2 id="report-sessions-title">Gaming sessions by status</h2>
+                  <p>{report.sessionCount} session records in the selected window</p>
+                </div>
+              </div>
+              <SummaryRows
+                items={report.sessionGroups}
+                emptyMessage="No session activity in this window."
+                showAmounts={false}
+              />
+            </section>
+            <section className="management-card" aria-labelledby="report-reservations-title">
+              <div className="management-card__heading">
+                <div>
+                  <h2 id="report-reservations-title">Reservation activity</h2>
+                  <p>{report.reservationCount} reservations in the selected window</p>
+                </div>
+              </div>
+              {report.reservationCount === 0 ? (
+                <div className="empty-state empty-state--compact">
+                  <h3>No reservation activity</h3>
+                  <p>Reservation records will appear here when available.</p>
+                </div>
+              ) : (
+                <ul className="report-record-list">
+                  {report.reservations.map((reservation) => (
+                    <li key={reservation.id}>
+                      <span>
+                        {reservation.station?.stationNumber || 'Station unavailable'} · {reservation.status}
+                      </span>
+                      <time dateTime={reservation.startAt}>{formatDateTime(reservation.startAt)}</time>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           </div>
-          <SummaryRows items={report.refundMethods} emptyMessage="No processed refunds in this window." />
-        </section>
-        <section className="management-card" aria-labelledby="report-sessions-title">
-          <div className="management-card__heading">
-            <div>
-              <h2 id="report-sessions-title">Gaming sessions by status</h2>
-              <p>{report.sessionCount} session records in the selected window</p>
-            </div>
-          </div>
-          <SummaryRows items={report.sessionGroups} emptyMessage="No session activity in this window." showAmounts={false} />
-        </section>
-        <section className="management-card" aria-labelledby="report-reservations-title">
-          <div className="management-card__heading">
-            <div>
-              <h2 id="report-reservations-title">Reservation activity</h2>
-              <p>{report.reservationCount} reservations in the selected window</p>
-            </div>
-          </div>
-          {report.reservationCount === 0 ? (
-            <div className="empty-state empty-state--compact">
-              <h3>No reservation activity</h3>
-              <p>Reservation records will appear here when available.</p>
-            </div>
-          ) : (
-            <ul className="report-record-list">
-              {report.reservations.map((reservation) => (
-                <li key={reservation.id}>
-                  <span>{reservation.station?.stationNumber || 'Station unavailable'} · {reservation.status}</span>
-                  <time dateTime={reservation.startAt}>{formatDateTime(reservation.startAt)}</time>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+        </>
+      )}
       <p className="report-disclaimer">
         The sales chart is an operational collections summary, not an authoritative accounting report. Gross is counted from verified payment allocations (not raw payment amounts); refunds are counted when processed, so a period can show refunds for earlier collections. Other report cards remain record-based summaries.
       </p>

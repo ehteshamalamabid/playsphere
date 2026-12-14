@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test test/dashboardFormatters.test.js test/managementValidation.test.js test/cafeDateTime.test.js test/reportMetrics.test.js test/salesChart.test.js test/theme.test.js test/categoryImage.test.js test/customerPayments.test.js test/categoryDescription.test.js test/apiResponse.test.js test/guestBookingState.test.js test/customerSearch.test.js",
+    "test": "node --test test/dashboardFormatters.test.js test/dashboardData.test.js test/managementValidation.test.js test/cafeDateTime.test.js test/reportMetrics.test.js test/salesChart.test.js test/theme.test.js test/categoryImage.test.js test/customerPayments.test.js test/categoryDescription.test.js test/apiResponse.test.js test/guestBookingState.test.js test/customerSearch.test.js test/responsiveLayout.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

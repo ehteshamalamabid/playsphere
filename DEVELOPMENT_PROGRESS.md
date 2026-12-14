@@ -1024,3 +1024,59 @@ Verification:
   — 93 JavaScript files passed.
 - `git diff --check` — passed. No database was accessed, no migration was
   created/applied, and no deployment, staging, or commit was performed.
+
+## Progressive Overview loading and responsive layouts - 2026-12-14
+
+- The Overview requests were already independent, but the page waited for the
+  slowest request before rendering any dashboard content. Dashboard sections
+  now publish their own loading, error, empty, and ready states as each request
+  completes; refresh clears volatile data first so old reservation, station,
+  payment, and financial information is not presented as current.
+- Added in-flight request sharing scoped by role and account to avoid duplicate
+  calls during overlapping renders/remounts. Only the Owner employee reference
+  list is cached (30 seconds); successful employee create/update/status changes
+  invalidate it. Availability, payment balances, reservations, and financial
+  reports are never cached.
+- Owner Reports now renders sales and category charts independently while the
+  operational summary loads or fails. Employee pending-payment badge refreshes
+  share an in-flight call, without increasing its existing refresh interval.
+- Dashboard list requests now ask for only the five recent payments and
+  sessions shown in the staff Overview. The API accepts optional validated
+  limits of 1-50; existing callers that omit a limit retain the prior full-list
+  behavior.
+- Responsive preview testing exposed a genuine narrow-screen revenue-chart
+  overflow: the chart's 680px minimum width was expanding its parent instead
+  of remaining inside its horizontal scroll region. Constrained the chart and
+  plot containers while preserving the existing chart dimensions and allowing
+  intentional chart scrolling. The public mobile category container also fits
+  the 320px viewport, and category image aspect ratio remains 16:9.
+- Mobile navigation remains a bounded drawer with a visible toggle, close
+  backdrop, and Escape-key handling. Existing role-specific routes and links
+  remain unchanged.
+- The frontend has no custom modal/dialog components: sensitive confirmations
+  use browser-native `window.confirm`, and dropdowns are native selects. These
+  controls remain browser-managed rather than being clipped by app overlays.
+
+Verification:
+- Frontend tests: 43 passed. They cover concurrent section publication,
+  duplicate in-flight reads, account isolation, employee-mutation cache
+  invalidation, loading/error/empty panel states, mobile layout rules, and
+  role-scoped navigation.
+- Backend database-independent tests: 74 passed, including validation and
+  service tests for bounded dashboard payment/session lists.
+- Guarded backend `npm test` stopped before database access because
+  `TEST_DATABASE_URL` is not configured for `playsphere_phase7_test`. No
+  integration test database was available; no database was contacted or
+  modified.
+- Prisma 7.10.1 validation and Client generation passed. Backend syntax checks
+  passed for 93 JavaScript files. The frontend production build passed with a
+  non-production HTTPS API placeholder. `git diff --check` passed.
+- In the local production preview, mocked API responses were used to check
+  public category cards, guest booking form, login/register forms, Owner,
+  Employee, and Customer dashboards, Owner reports/charts, and mobile drawer
+  behavior at 320, 360, 375, 390, 414, 768, 1024, and 1440px. After the chart
+  fix, no tested page exceeded its viewport width; the sales chart retains an
+  inner scroll region on narrow screens. These mocked checks do not measure
+  production network/API latency. No production endpoint or database was
+  accessed.
+- No migration, deployment, staging, or commit was performed.
