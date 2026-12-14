@@ -861,11 +861,13 @@ database:
 - Backend project environment: `NODE_ENV=production`,
   `DATABASE_URL=<Neon pooled URL>`, `DIRECT_URL=<Neon direct URL>`,
   `JWT_SECRET=<random secret of at least 32 characters>`,
-  `JWT_EXPIRES_IN=1h`, `CORS_ORIGIN=https://<frontend-domain>`, and
-  `BLOB_READ_WRITE_TOKEN=<Vercel Blob read/write token>`. Add only intentional
-  HTTPS frontend preview origins to `CORS_ORIGIN`. The database pool settings
-  are optional and default to max 5 / idle 10000 ms / connect 5000 ms.
-  `BLOB_READ_WRITE_TOKEN` must never be defined in the frontend project.
+  `JWT_EXPIRES_IN=1h`, `CORS_ORIGIN=https://<frontend-domain>`, and the
+  connected Blob store's `BLOB_STORE_ID`, `VERCEL_OIDC_TOKEN`, and
+  `BLOB_WEBHOOK_PUBLIC_KEY`. Add only intentional HTTPS frontend preview
+  origins to `CORS_ORIGIN`. The database pool settings are optional and
+  default to max 5 / idle 10000 ms / connect 5000 ms. `BLOB_READ_WRITE_TOKEN`
+  is an optional compatibility fallback for local/external tools, not needed
+  for Vercel OIDC and never belongs in the frontend project.
 
 ### Manual production database and image procedure
 
@@ -881,7 +883,8 @@ database:
    files are available under `backend/uploads/category-images/`. Set
    `CATEGORY_IMAGE_MIGRATION_DATABASE` and
    `CATEGORY_IMAGE_MIGRATION_HOST` to the exact intended database identity,
-   configure the backend `BLOB_READ_WRITE_TOKEN`, and run
+   configure a Blob store connection with OIDC or a compatibility
+   `BLOB_READ_WRITE_TOKEN`, and run
    `npm run images:migrate-to-blob` for a read-only dry run. Verify every
    category/file mapping; only then run
    `npm run images:migrate-to-blob -- --apply`. The script updates only image
@@ -916,3 +919,56 @@ Deployment-focused checks:
 
 Blob uploads and database-backed hold expiry/concurrency remain unverified
 without configured Blob credentials and the guarded test database.
+
+## Neon demonstration Owner bootstrap and Blob OIDC follow-up — 2026-12-14
+
+- Added the separate `npm run neon:bootstrap-owner` script; the existing
+  local-only `db:bootstrap-owner` implementation is unchanged. The new script
+  requires Owner name/email/password plus exact database-name and `.neon.tech`
+  hostname confirmations. Inside one transaction it takes an advisory lock,
+  verifies `current_database()`, `inet_server_addr()`, and
+  `inet_server_port()`, refuses protected development/test databases, and
+  refuses existing Owner or duplicate email records. It uses the existing
+  bcrypt password utility and never prints credentials or a connection URL.
+- Added isolated bootstrap tests for incorrect host, incorrect database,
+  connected database/server mismatch, existing Owner, duplicate email, and
+  successful bcrypt-hashed Owner creation under the transaction lock. The
+  bootstrap refuses non-TLS Neon URLs and checks the live connection's TLS
+  status.
+- Replaced the Blob client-token flow with Vercel's official
+  `handleUploadPresigned`/`uploadPresigned` flow. Signed upload URLs are
+  restricted to the Owner-authorized category path, actual image MIME type,
+  5 MB maximum, and a short expiry; the server does not send its signing
+  credentials to the browser. The callback-signature public key is required.
+- Blob server methods and the guarded migration utility accept Vercel OIDC
+  (`BLOB_STORE_ID` plus Vercel-managed `VERCEL_OIDC_TOKEN`) and retain
+  `BLOB_READ_WRITE_TOKEN` only as an SDK-supported compatibility fallback.
+  Local filesystem uploads remain unchanged. Replacement, removal, image
+  verification, and persisted public URLs continue using the existing flow.
+- Manual setup: connect the backend Vercel project to the intended Blob store
+  and enable its `BLOB_WEBHOOK_PUBLIC_KEY` connection variable. Vercel manages
+  `VERCEL_OIDC_TOKEN`; do not copy it or any storage credential to the
+  frontend. For the one-time Owner setup, use a trusted backend process
+  environment with `DATABASE_URL`, `NEON_OWNER_BOOTSTRAP_DATABASE`,
+  `NEON_OWNER_BOOTSTRAP_HOST`, `OWNER_NAME`, `OWNER_EMAIL`, and
+  `OWNER_PASSWORD`; confirm the Neon host/database independently before
+  `npm run neon:bootstrap-owner`, then remove those one-time variables.
+
+Verification:
+- Backend database-independent tests — 64 passed, 0 failed, including the
+  five Neon bootstrap cases and production OIDC/presigned-upload authorization
+  coverage.
+- Backend `npm test` stopped at its existing guard because
+  `TEST_DATABASE_URL` is not configured for `playsphere_phase7_test`; it did
+  not connect to a database. No database or migration command was run.
+- Frontend `npm test` — 35 passed, 0 failed.
+- Prisma 7.10.1 `npx prisma validate` and `npm run build` (client generation)
+  — passed.
+- Backend syntax checks — 91 JavaScript files passed.
+- Frontend production build — passed with `VITE_API_URL` set to an HTTPS API
+  URL; inspected output contains presigned upload support and no localhost API
+  URL.
+- `git diff --check` and both Vercel JSON checks — passed.
+- The production OIDC test used injected SDK calls and placeholder test
+  credentials; no live Blob request or external database verification was
+  performed.

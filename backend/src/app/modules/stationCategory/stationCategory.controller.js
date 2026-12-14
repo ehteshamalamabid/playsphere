@@ -1,5 +1,5 @@
-import { del, head } from '@vercel/blob';
-import { handleUpload } from '@vercel/blob/client';
+import { del, head, issueSignedToken } from '@vercel/blob';
+import { handleUploadPresigned } from '@vercel/blob/client';
 import { CATEGORY_IMAGE_TYPES, MAX_CATEGORY_IMAGE_BYTES, validateCategoryImageBuffer, isVercelBlobUrl } from './stationCategory.images.js';
 import { assertBlobStorageConfigured, removeStoredCategoryImage } from './stationCategory.blob.js';
 import { HttpError } from '../../utils/httpError.js';
@@ -8,6 +8,7 @@ const imageTypesByExtension = Object.fromEntries(
   Object.entries(CATEGORY_IMAGE_TYPES).map(([type, extension]) => [extension, type]),
 );
 const uuidFileName = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(?:jpg|png|webp)$/i;
+const CATEGORY_IMAGE_UPLOAD_TTL_MS = 5 * 60 * 1000;
 
 function categoryImagePath(categoryId, pathname) {
   const prefix = `category-images/${categoryId}/`;
@@ -54,7 +55,10 @@ function logImageCleanupError(message, error) {
   });
 }
 
-export function createStationCategoryController(categoryService) {
+export function createStationCategoryController(categoryService, blobClient = {}) {
+  const presignedUploadHandler = blobClient.handleUploadPresigned ?? handleUploadPresigned;
+  const signedTokenIssuer = blobClient.issueSignedToken ?? issueSignedToken;
+
   return {
     create: async (req, res) => {
       const category = await categoryService.createCategory(req.validatedBody);
@@ -138,22 +142,36 @@ export function createStationCategoryController(categoryService) {
     },
 
     uploadToken: async (req, res) => {
-      assertBlobStorageConfigured();
-      await categoryService.getCategory(req.params.id);
-      const request = new Request(
-        `${req.get('x-forwarded-proto')?.split(',')[0] || req.protocol}://${req.get('host')}${req.originalUrl}`,
-        { method: req.method, headers: req.headers },
-      );
-      const response = await handleUpload({
-        request,
+      assertBlobStorageConfigured({ requireWebhookPublicKey: true });
+      const response = await presignedUploadHandler({
+        request: req,
         body: req.body,
-        onBeforeGenerateToken: async (pathname) => {
-          const { pathname: safePath } = categoryImagePath(req.params.id, pathname);
-          return {
-            allowedContentTypes: Object.keys(CATEGORY_IMAGE_TYPES),
+        webhookPublicKey: process.env.BLOB_WEBHOOK_PUBLIC_KEY,
+        getSignedToken: async (pathname, _clientPayload, multipart) => {
+          if (multipart) {
+            throw new HttpError(413, 'Category images must be uploaded as a single file of 5 MB or smaller');
+          }
+          const { pathname: safePath, contentType } = categoryImagePath(req.params.id, pathname);
+          await categoryService.getCategory(req.params.id);
+          const validUntil = Date.now() + CATEGORY_IMAGE_UPLOAD_TTL_MS;
+          const allowedContentTypes = [contentType];
+          const token = await signedTokenIssuer({
+            pathname: safePath,
+            operations: ['put'],
+            allowedContentTypes,
             maximumSizeInBytes: MAX_CATEGORY_IMAGE_BYTES,
-            addRandomSuffix: false,
-            tokenPayload: JSON.stringify({ categoryId: req.params.id, pathname: safePath }),
+            validUntil,
+          });
+          return {
+            token,
+            urlOptions: {
+              allowedContentTypes,
+              maximumSizeInBytes: MAX_CATEGORY_IMAGE_BYTES,
+              validUntil,
+              addRandomSuffix: false,
+              allowOverwrite: false,
+              tokenPayload: JSON.stringify({ categoryId: req.params.id, pathname: safePath }),
+            },
           };
         },
       });

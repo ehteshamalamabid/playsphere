@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { del, put } from '@vercel/blob';
 import { CATEGORY_IMAGE_TYPES, createCategoryImageStore, isVercelBlobUrl, validateCategoryImageBuffer } from '../app/modules/stationCategory/stationCategory.images.js';
+import { hasBlobStorageConfiguration } from '../app/modules/stationCategory/stationCategory.blob.js';
 
 const backendDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const imageStore = createCategoryImageStore(
@@ -37,8 +38,10 @@ function assertMigrationTarget() {
 async function migrate() {
   assertMigrationTarget();
   const apply = process.argv.includes('--apply');
-  if (apply && !process.env.BLOB_READ_WRITE_TOKEN) {
-    throw new Error('BLOB_READ_WRITE_TOKEN is required to apply the image migration');
+  if (apply && !hasBlobStorageConfiguration()) {
+    throw new Error(
+      'Connect a Vercel Blob store for OIDC authentication or configure BLOB_READ_WRITE_TOKEN before applying the image migration',
+    );
   }
 
   const { prisma, disconnectPrisma } = await import('../app/lib/prisma.js');

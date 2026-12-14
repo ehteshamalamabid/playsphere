@@ -241,15 +241,26 @@ migrations to be verified. Do not bypass the test safety guard.
   for Prisma CLI commands. Runtime pool defaults: five connections, a 10-second
   idle timeout, and a 5-second connection timeout.
 - Production category images use Vercel Blob. Owners receive only scoped
-  short-lived upload authorization; JPEG, PNG, WebP and the 5 MB limit are
-  validated server-side. Local development keeps filesystem storage. Existing
-  image records can be prepared using the guarded migration utility's dry run
-  and explicit `--apply`; verify the database identity and local source files
-  first.
+  short-lived presigned upload URLs using Vercel OIDC; JPEG, PNG, WebP and the
+  5 MB limit are validated server-side. Local development keeps filesystem
+  storage. Existing image records can be prepared using the guarded migration
+  utility's dry run and explicit `--apply`; use the connected store's OIDC
+  environment or the legacy read-write token and verify database identity and
+  local source files first.
 - Hold validity is timestamp-based, with database-clock checks in booking
   conflicts and on-demand cleanup during hold creation and hold operations.
   No resident process interval or minute-based Cron is needed.
 - Frontend Vercel variable: `VITE_API_URL`. Backend Vercel variables:
   `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `CORS_ORIGIN`,
-  and `BLOB_READ_WRITE_TOKEN`. Keep all credentials in the backend project's
-  server-side environment; only the API base URL belongs in the frontend.
+  plus the connected Blob store's `BLOB_STORE_ID`, `VERCEL_OIDC_TOKEN`, and
+  `BLOB_WEBHOOK_PUBLIC_KEY`. `BLOB_READ_WRITE_TOKEN` is optional compatibility
+  for local/external tools. Keep backend credentials server-side; only the API
+  base URL belongs in the frontend.
+- For the one-time Neon demonstration Owner account, run
+  `npm run neon:bootstrap-owner` from `backend/` with
+  `DATABASE_URL`, exact `NEON_OWNER_BOOTSTRAP_DATABASE` and
+  `NEON_OWNER_BOOTSTRAP_HOST` confirmations, and `OWNER_NAME`, `OWNER_EMAIL`,
+  and `OWNER_PASSWORD` supplied through a trusted process environment. The
+  script only accepts confirmed `.neon.tech` hosts, verifies the live
+  connection, and never promotes existing accounts. The existing
+  `npm run db:bootstrap-owner` remains local-only.

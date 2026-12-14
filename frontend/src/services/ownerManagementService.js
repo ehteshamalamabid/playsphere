@@ -69,7 +69,7 @@ export async function uploadCategoryImage(categoryId, file) {
   const validationError = validateCategoryImageFile(file);
   if (validationError) throw new Error(validationError);
   if (import.meta.env.PROD) {
-    const { upload } = await import('@vercel/blob/client');
+    const { uploadPresigned } = await import('@vercel/blob/client');
     const token = sessionStorage.getItem(ACCESS_TOKEN_KEY);
     if (!token) throw new Error('Sign in again before uploading a category image.');
     const extension = {
@@ -79,7 +79,7 @@ export async function uploadCategoryImage(categoryId, file) {
     }[file.type];
     const pathname = `category-images/${categoryId}/${crypto.randomUUID()}.${extension}`;
     const handleUploadPath = `/api/categories/${encodeURIComponent(categoryId)}/image/upload-token`;
-    const blob = await upload(pathname, file, {
+    const blob = await uploadPresigned(pathname, file, {
       access: 'public',
       contentType: file.type,
       handleUploadUrl: `${apiClient.defaults.baseURL}${handleUploadPath}`,

@@ -258,13 +258,29 @@ Deployment uses two independent Vercel projects from this monorepo:
 - `frontend/`: Vite static build, output `dist/`, with an SPA fallback for React Router.
 - `backend/`: Vercel's Express framework runtime uses the default-exported `src/app.js` as one serverless Function. Local `src/server.js` remains the only persistent HTTP listener; it is not imported by the Function.
 - PostgreSQL: Neon, using a pooled `DATABASE_URL` for application traffic and a direct `DIRECT_URL` for Prisma migrations.
-- Category images: Vercel Blob public objects. Owner-authenticated upload authorization is issued by the backend; the browser receives only a short-lived, path/content/size-scoped upload token and sends image bytes directly to Blob.
+- Category images: Vercel Blob public objects. Owner-authenticated upload authorization is issued by the backend as a short-lived, path/content/size-scoped presigned URL; the browser sends image bytes directly to Blob.
 
-Set `CORS_ORIGIN` to the actual HTTPS frontend origin (comma-separated exact origins are supported for approved preview domains). The frontend receives only `VITE_API_URL`, the public backend URL. Keep `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, and `BLOB_READ_WRITE_TOKEN` in the backend Vercel project's server-side environment only. The API has a stateless `/api/health` check and does not rely on a background process.
+Set `CORS_ORIGIN` to the actual HTTPS frontend origin (comma-separated exact origins are supported for approved preview domains). The frontend receives only `VITE_API_URL`, the public backend URL. Connect the backend Vercel project to its Blob store so it receives `BLOB_STORE_ID`, `VERCEL_OIDC_TOKEN`, and `BLOB_WEBHOOK_PUBLIC_KEY`; these credentials/configuration remain backend-only. `BLOB_READ_WRITE_TOKEN` is a compatibility fallback for local or external administrative scripts and is not required for Vercel OIDC operations. The API has a stateless `/api/health` check and does not rely on a background process.
 
 Do not run schema migrations from either Vercel build. From a trusted checkout, verify the production Neon host/database and run `npm run prisma:migrate:deploy` from `backend/` with production `DIRECT_URL` and `DATABASE_URL` securely available, then run `npm run prisma:generate`. Never run `migrate reset` for deployment. If existing category images must be migrated, first run `npm run images:migrate-to-blob` as a guarded dry run, then use `--apply` only after confirming `CATEGORY_IMAGE_MIGRATION_DATABASE`, `CATEGORY_IMAGE_MIGRATION_HOST`, the source files, and the intended production database.
 
 Hold validity is based on `expiresAt` and a database-clock check in booking conflict queries. Expired holds are cleaned during later hold requests and hold operations; no interval or minute-based cron is required for correctness. See the deployment handoff in `DEVELOPMENT_PROGRESS.md` for the variable split and manual rollout sequence.
+
+### One-time Neon demonstration Owner bootstrap
+
+The local `npm run db:bootstrap-owner` script remains restricted to
+`Playsphereai`. For a separate Neon demonstration database, use
+`npm run neon:bootstrap-owner` only after setting `DATABASE_URL`,
+`NEON_OWNER_BOOTSTRAP_DATABASE`, `NEON_OWNER_BOOTSTRAP_HOST`, `OWNER_NAME`,
+`OWNER_EMAIL`, and `OWNER_PASSWORD` in a trusted local process environment.
+The host must be a `.neon.tech` hostname, and both confirmation values must
+exactly match the URL. The script verifies the connected database, server
+address, port, and TLS status inside a transaction, takes an advisory lock,
+and refuses existing Owner or email records without changing them. The
+connection URL must specify TLS using `sslmode=require`, `verify-ca`, or
+`verify-full`. Do not use this script for `Playsphereai`, the test database,
+or the production customer database. Remove the one-time variables after
+successful setup.
 
 ## 11. Architecture decisions still open
 

@@ -14,6 +14,7 @@
     "test": "node test/run-tests.js",
     "db:check": "node src/scripts/db-check.js",
     "db:bootstrap-owner": "node src/scripts/bootstrap-owner.js",
+    "neon:bootstrap-owner": "node src/scripts/bootstrap-neon-owner.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",

@@ -13,7 +13,7 @@ import {
 
 export function createStationCategoryRouter(categoryService, authenticate, options = {}) {
   const router = Router();
-  const controller = createStationCategoryController(categoryService);
+  const controller = createStationCategoryController(categoryService, options.blobClient);
   const imageStore = createCategoryImageStore(options.imageDirectory);
 
   router.use(authenticate);

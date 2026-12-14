@@ -77,8 +77,16 @@ function createMemoryPrisma() {
 
 test('Owner image uploads are validated, replace old files, and remain role-protected', async () => {
   process.env.JWT_SECRET = 'test-secret-with-more-than-thirty-two-characters';
-  const originalBlobToken = process.env.BLOB_READ_WRITE_TOKEN;
+  const originalBlobEnvironment = {
+    BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN,
+    BLOB_STORE_ID: process.env.BLOB_STORE_ID,
+    VERCEL_OIDC_TOKEN: process.env.VERCEL_OIDC_TOKEN,
+    BLOB_WEBHOOK_PUBLIC_KEY: process.env.BLOB_WEBHOOK_PUBLIC_KEY,
+  };
   delete process.env.BLOB_READ_WRITE_TOKEN;
+  delete process.env.BLOB_STORE_ID;
+  delete process.env.VERCEL_OIDC_TOKEN;
+  delete process.env.BLOB_WEBHOOK_PUBLIC_KEY;
   const prisma = createMemoryPrisma();
   const imageDirectory = await mkdtemp(path.join(os.tmpdir(), 'PlaySphere-category-images-'));
   const app = express();
@@ -219,8 +227,129 @@ test('Owner image uploads are validated, replace old files, and remain role-prot
       body: JSON.stringify({ imageName: 'unsafe.png' }),
     })).status, 400);
   } finally {
-    if (originalBlobToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
-    else process.env.BLOB_READ_WRITE_TOKEN = originalBlobToken;
+    for (const [key, value] of Object.entries(originalBlobEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    server.close();
+    await once(server, 'close');
+    await rm(imageDirectory, { recursive: true, force: true });
+  }
+});
+
+test('production Owner image upload issues a constrained presigned URL using OIDC', async () => {
+  process.env.JWT_SECRET = 'test-secret-with-more-than-thirty-two-characters';
+  const originalEnvironment = {
+    NODE_ENV: process.env.NODE_ENV,
+    BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN,
+    BLOB_STORE_ID: process.env.BLOB_STORE_ID,
+    VERCEL_OIDC_TOKEN: process.env.VERCEL_OIDC_TOKEN,
+    BLOB_WEBHOOK_PUBLIC_KEY: process.env.BLOB_WEBHOOK_PUBLIC_KEY,
+  };
+  process.env.NODE_ENV = 'production';
+  process.env.BLOB_STORE_ID = 'store_test';
+  process.env.VERCEL_OIDC_TOKEN = 'oidc-test-token';
+  process.env.BLOB_WEBHOOK_PUBLIC_KEY = 'test-webhook-public-key';
+  delete process.env.BLOB_READ_WRITE_TOKEN;
+
+  const prisma = createMemoryPrisma();
+  const issuedTokens = [];
+  let delegatedSigningSecret = '';
+  const blobClient = {
+    async issueSignedToken(options) {
+      issuedTokens.push(options);
+      delegatedSigningSecret = 'server-only-client-signing-secret';
+      return {
+        delegationToken: 'public-delegation-token',
+        clientSigningToken: delegatedSigningSecret,
+        validUntil: options.validUntil,
+      };
+    },
+    async handleUploadPresigned({ body, getSignedToken, webhookPublicKey }) {
+      assert.equal(webhookPublicKey, 'test-webhook-public-key');
+      assert.equal(body.type, 'blob.generate-presigned-url');
+      const { token, urlOptions } = await getSignedToken(
+        body.payload.pathname,
+        body.payload.clientPayload,
+        body.payload.multipart,
+      );
+      assert.equal(token.clientSigningToken, delegatedSigningSecret);
+      assert.equal(urlOptions.maximumSizeInBytes, MAX_CATEGORY_IMAGE_BYTES);
+      return {
+        type: body.type,
+        presignedUrlPayload: {
+          url: 'https://blob.example.invalid/presigned-upload',
+        },
+      };
+    },
+  };
+
+  const imageDirectory = await mkdtemp(path.join(os.tmpdir(), 'PlaySphere-oidc-category-images-'));
+  const app = express();
+  app.use(express.json());
+  app.use('/api/categories', createStationCategoryRouter(
+    createStationCategoryService(prisma),
+    createAuthenticate(prisma),
+    { imageDirectory, blobClient },
+  ));
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const tokens = Object.fromEntries(prisma.users.map((user) => [
+    user.role,
+    signAccessToken(user),
+  ]));
+
+  async function request(url, { token, body } = {}) {
+    const headers = { 'content-type': 'application/json' };
+    if (token) headers.authorization = `Bearer ${token}`;
+    const response = await fetch(`${baseUrl}${url}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    return {
+      status: response.status,
+      body: await response.json(),
+    };
+  }
+
+  try {
+    const created = await request('/api/categories', {
+      token: tokens.OWNER,
+      body: { name: 'Console', baseHourlyRate: '25.00' },
+    });
+    assert.equal(created.status, 201);
+    const category = created.body.data.category;
+    const pathname = `category-images/${category.id}/6c9ca805-3f13-404d-9665-6e131f7832b1.png`;
+    const body = {
+      type: 'blob.generate-presigned-url',
+      payload: { pathname, clientPayload: null, multipart: false },
+    };
+    const endpoint = `/api/categories/${category.id}/image/upload-token`;
+
+    assert.equal((await request(endpoint, { body })).status, 401);
+    assert.equal((await request(endpoint, { token: tokens.EMPLOYEE, body })).status, 403);
+    const upload = await request(endpoint, { token: tokens.OWNER, body });
+
+    assert.equal(upload.status, 200);
+    assert.equal(upload.body.type, 'blob.generate-presigned-url');
+    assert.equal(upload.body.presignedUrlPayload.url, 'https://blob.example.invalid/presigned-upload');
+    assert.doesNotMatch(JSON.stringify(upload.body), /server-only-client-signing-secret|oidc-test-token/);
+    assert.equal(issuedTokens.length, 1);
+    assert.equal(issuedTokens[0].pathname, pathname);
+    assert.deepEqual(issuedTokens[0].operations, ['put']);
+    assert.deepEqual(issuedTokens[0].allowedContentTypes, ['image/png']);
+    assert.equal(issuedTokens[0].maximumSizeInBytes, MAX_CATEGORY_IMAGE_BYTES);
+    assert.equal(Object.hasOwn(issuedTokens[0], 'token'), false);
+    assert.ok(issuedTokens[0].validUntil > Date.now());
+  } finally {
+    for (const [key, value] of Object.entries(originalEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     server.close();
     await once(server, 'close');
     await rm(imageDirectory, { recursive: true, force: true });
