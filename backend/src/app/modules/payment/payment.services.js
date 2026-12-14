@@ -128,6 +128,32 @@ function centsToAmount(cents) {
   return new Prisma.Decimal(cents.toString()).div(100).toDecimalPlaces(2);
 }
 
+function targetRefundCents(refund, allocations, targetAllocationIds) {
+  const paymentAllocations = allocations.map((allocation) => ({
+    ...allocation,
+    cents: amountToCents(allocation.amount),
+  }));
+  const allocatedCents = paymentAllocations.reduce((sum, item) => sum + item.cents, 0n);
+  const refundCents = amountToCents(refund.amount);
+  if (refundCents > allocatedCents) {
+    throw new RangeError('A processed refund exceeds its verified payment allocations');
+  }
+  if (allocatedCents === 0n) return 0n;
+
+  const shares = paymentAllocations.map((item) => (
+    (refundCents * item.cents) / allocatedCents
+  ));
+  let remainingCents = refundCents - shares.reduce((sum, share) => sum + share, 0n);
+  for (let index = 0; remainingCents > 0n; index = (index + 1) % shares.length) {
+    shares[index] += 1n;
+    remainingCents -= 1n;
+  }
+  return paymentAllocations.reduce(
+    (sum, item, index) => sum + (targetAllocationIds.has(item.id) ? shares[index] : 0n),
+    0n,
+  );
+}
+
 function requireStaff(actor) {
   if (!['OWNER', 'EMPLOYEE'].includes(actor.role)) {
     throw new HttpError(403, 'You are not authorized');
@@ -314,34 +340,14 @@ export function createPaymentService(prisma) {
     const allocationsByPayment = new Map();
     for (const allocation of allAllocations) {
       const paymentAllocations = allocationsByPayment.get(allocation.paymentId) || [];
-      paymentAllocations.push({
-        ...allocation,
-        cents: amountToCents(allocation.amount),
-      });
+      paymentAllocations.push(allocation);
       allocationsByPayment.set(allocation.paymentId, paymentAllocations);
     }
     const targetIds = new Set(verifiedAllocations.map((allocation) => allocation.id));
     const targetRefunds = [];
     for (const refund of refunds) {
       const paymentAllocations = allocationsByPayment.get(refund.paymentId) || [];
-      const allocatedCents = paymentAllocations.reduce((sum, item) => sum + item.cents, 0n);
-      const refundCents = amountToCents(refund.amount);
-      if (refundCents > allocatedCents) {
-        throw new RangeError('A processed refund exceeds its verified payment allocations');
-      }
-      if (allocatedCents === 0n) continue;
-      const shares = paymentAllocations.map((item) => (
-        (refundCents * item.cents) / allocatedCents
-      ));
-      let remainingCents = refundCents - shares.reduce((sum, share) => sum + share, 0n);
-      for (let index = 0; remainingCents > 0n; index = (index + 1) % shares.length) {
-        shares[index] += 1n;
-        remainingCents -= 1n;
-      }
-      const targetCents = paymentAllocations.reduce(
-        (sum, item, index) => sum + (targetIds.has(item.id) ? shares[index] : 0n),
-        0n,
-      );
+      const targetCents = targetRefundCents(refund, paymentAllocations, targetIds);
       if (targetCents > 0n) {
         targetRefunds.push({
           amount: centsToAmount(targetCents),
@@ -1577,11 +1583,107 @@ export function createPaymentService(prisma) {
 
     async getSessionBalanceSummaries(actor, sessions) {
       requireStaff(actor);
-      const entries = await Promise.all(sessions.map(async (session) => {
-        const balance = await this.outstanding(actor, { sessionId: session.id });
-        return [session.id, balance];
-      }));
-      return Object.fromEntries(entries);
+      if (sessions.length === 0) return {};
+
+      const sessionIds = sessions.map(({ id }) => id);
+      const reservationIds = sessions
+        .map((session) => session.reservation?.id)
+        .filter(Boolean);
+      const allocationTargets = [
+        { sessionId: { in: sessionIds } },
+        ...(reservationIds.length ? [{ reservationId: { in: reservationIds } }] : []),
+      ];
+      const payments = await prisma.$transaction(async (transaction) => {
+        await requireSchema(transaction);
+        return transaction.payment.findMany({
+          where: {
+            verificationStatus: 'VERIFIED',
+            allocations: { some: { OR: allocationTargets } },
+          },
+          select: {
+            id: true,
+            allocations: {
+              orderBy: { id: 'asc' },
+              select: {
+                id: true,
+                sessionId: true,
+                reservationId: true,
+                amount: true,
+              },
+            },
+            refunds: {
+              where: { status: 'PROCESSED' },
+              select: { amount: true, status: true },
+            },
+          },
+        });
+      });
+
+      const summaries = {};
+      for (const session of sessions) {
+        if (session.totalCharge === null || session.totalCharge === undefined) {
+          throw new HttpError(409, 'The target has no calculated payable amount');
+        }
+        const allocationIds = new Set();
+        const allocations = [];
+        const refunds = [];
+        for (const payment of payments) {
+          const targetAllocations = payment.allocations.filter((allocation) => (
+            allocation.sessionId === session.id ||
+            (session.reservation?.id && allocation.reservationId === session.reservation.id)
+          ));
+          if (targetAllocations.length === 0) continue;
+
+          const targetIds = new Set(targetAllocations.map(({ id }) => id));
+          for (const allocation of targetAllocations) {
+            if (allocationIds.has(allocation.id)) continue;
+            allocationIds.add(allocation.id);
+            allocations.push({
+              amount: allocation.amount,
+              payment: { verificationStatus: 'VERIFIED' },
+            });
+          }
+          for (const refund of payment.refunds) {
+            const targetCents = targetRefundCents(refund, payment.allocations, targetIds);
+            if (targetCents > 0n) {
+              refunds.push({ amount: centsToAmount(targetCents), status: refund.status });
+            }
+          }
+        }
+
+        const summary = calculatePaymentSummary(session.totalCharge, allocations, refunds);
+        const netPaid = summary.allocated.sub(summary.refunded);
+        const reservationStatus = session.reservation?.status;
+        const billing = {
+          policy: session.billableBlocks === null ? 'HISTORICAL' : '30_MINUTE_BLOCKS',
+          appliedHourlyRate: session.appliedHourlyRate,
+          startAt: session.startAt,
+          actualEndAt: session.endAt,
+          estimatedEndAt: session.estimatedEndAt,
+          actualBlocks: session.actualBillableBlocks,
+          estimatedBlocks: session.estimatedBillableBlocks,
+          billableBlocks: session.billableBlocks,
+          chargeBasis: session.estimatedBillableBlocks !== null &&
+            session.estimatedBillableBlocks > session.actualBillableBlocks
+            ? 'ESTIMATED'
+            : 'ACTUAL',
+          calculatedCharge: session.calculatedCharge,
+          finalAmount: session.totalCharge,
+        };
+        summaries[session.id] = {
+          reservationId: session.reservation?.id ?? null,
+          sessionId: session.id,
+          totalRequired: asDecimal(session.totalCharge).toFixed(2),
+          amountPaid: netPaid.greaterThan(0) ? netPaid.toFixed(2) : '0.00',
+          refunded: summary.refunded.toFixed(2),
+          outstanding: ['CANCELLED', 'NO_SHOW'].includes(reservationStatus)
+            ? '0.00'
+            : summary.outstanding.toFixed(2),
+          paymentStatus: summary.status,
+          billing,
+        };
+      }
+      return summaries;
     },
 
     async refundHistory(actor) {

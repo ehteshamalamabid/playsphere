@@ -4,6 +4,7 @@ import { env } from './app/config/env.js';
 import { prisma } from './app/lib/prisma.js';
 import { createAuthenticate } from './app/middleware/authenticate.js';
 import { errorHandler, notFoundHandler } from './app/middleware/errorHandler.js';
+import { requestId } from './app/middleware/requestId.js';
 import { createAuthRouter } from './app/modules/auth/auth.route.js';
 import { createAuthService } from './app/modules/auth/auth.services.js';
 import { createUserRouter } from './app/modules/user/user.route.js';
@@ -29,9 +30,11 @@ import healthRoutes from './app/routes/health.route.js';
 
 const app = express();
 
+app.use(requestId);
 app.use(
   cors({
     origin: env.corsOrigin,
+    exposedHeaders: ['X-Request-ID'],
   }),
 );
 app.use(express.json({ limit: '1mb' }));

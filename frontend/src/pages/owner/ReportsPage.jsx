@@ -1,18 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Button from '../../components/Button.jsx';
 import ErrorState from '../../components/ErrorState.jsx';
 import LoadingState from '../../components/LoadingState.jsx';
 import PageHeading from '../../components/PageHeading.jsx';
 import RevenueByCategoryChart from '../../components/RevenueByCategoryChart.jsx';
 import SalesChart from '../../components/SalesChart.jsx';
-import { getPayments, getRefunds, getReservations, getSessionHistory } from '../../services/operationsService.js';
-import { getCategoryRevenueReport, getSalesReport } from '../../services/reportsService.js';
+import {
+  getCategoryRevenueReport,
+  getOperationalReport,
+  getSalesReport,
+} from '../../services/reportsService.js';
 import { getApiErrorMessage } from '../../utils/apiErrors.js';
 import { formatDateTime, formatMoney } from '../../utils/dashboardFormatters.js';
-import { buildOperationalReport } from '../../utils/reportMetrics.js';
 
 export default function ReportsPage() {
-  const [data, setData] = useState(null);
+  const [report, setReport] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [range, setRange] = useState('30');
@@ -23,21 +25,20 @@ export default function ReportsPage() {
   const [categoryReport, setCategoryReport] = useState(null);
   const [categoryReportError, setCategoryReportError] = useState('');
   const [categoryReportLoading, setCategoryReportLoading] = useState(true);
-  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     let active = true;
-    setData(null);
+    setReport(null);
     setLoadError('');
-    Promise.all([getPayments(), getRefunds(), getSessionHistory(), getReservations()])
-      .then(([payments, refunds, sessions, reservations]) => {
-        if (active) setData({ payments, refunds, sessions, reservations });
+    getOperationalReport(range)
+      .then((reportResult) => {
+        if (active) setReport(reportResult);
       })
       .catch((error) => {
         if (active) setLoadError(getApiErrorMessage(error));
       });
     return () => { active = false; };
-  }, [reloadKey]);
+  }, [range, reloadKey]);
 
   useEffect(() => {
     let active = true;
@@ -74,11 +75,6 @@ export default function ReportsPage() {
       });
     return () => { active = false; };
   }, [range, reloadKey]);
-
-  const report = useMemo(() => {
-    if (!data) return null;
-    return buildOperationalReport(data, range, now);
-  }, [data, range, now]);
 
   if (loadError) {
     return (
@@ -119,7 +115,6 @@ export default function ReportsPage() {
               className="button--secondary button--small"
               type="button"
               onClick={() => {
-                setNow(Date.now());
                 setReloadKey((key) => key + 1);
               }}
             >
@@ -174,22 +169,22 @@ export default function ReportsPage() {
       <div className="report-metrics">
         <article className="metric-card">
           <p className="metric-card__label">Verified payment records</p>
-          <p className="metric-card__value">{report.verifiedPayments.length}</p>
+          <p className="metric-card__value">{report.verifiedPaymentCount}</p>
           <p className="metric-card__detail">{formatMoney(report.grossVerified)} recorded</p>
         </article>
         <article className="metric-card">
           <p className="metric-card__label">Processed refunds</p>
-          <p className="metric-card__value">{report.processedRefunds.length}</p>
+          <p className="metric-card__value">{report.processedRefundCount}</p>
           <p className="metric-card__detail">{formatMoney(report.refunded)} recorded</p>
         </article>
         <article className="metric-card">
           <p className="metric-card__label">Pending payment review</p>
-          <p className="metric-card__value">{report.pending.length}</p>
+          <p className="metric-card__value">{report.pendingPaymentCount}</p>
           <p className="metric-card__detail">Includes late payments requiring manual handling</p>
         </article>
         <article className="metric-card">
           <p className="metric-card__label">Upcoming confirmed reservations</p>
-          <p className="metric-card__value">{report.upcomingReservations.length}</p>
+          <p className="metric-card__value">{report.upcomingReservationCount}</p>
           <p className="metric-card__detail">All confirmed future reservations</p>
         </article>
       </div>
@@ -198,7 +193,7 @@ export default function ReportsPage() {
           <div className="management-card__heading">
             <div>
               <h2 id="report-payments-title">Verified payment activity by method</h2>
-              <p>{report.verifiedPayments.length} records · {formatMoney(report.grossVerified)} gross recorded</p>
+              <p>{report.verifiedPaymentCount} records · {formatMoney(report.grossVerified)} gross recorded</p>
             </div>
           </div>
           <SummaryRows items={report.paymentMethods} emptyMessage="No verified payments in this window." />
@@ -207,7 +202,7 @@ export default function ReportsPage() {
           <div className="management-card__heading">
             <div>
               <h2 id="report-refunds-title">Processed refunds by method</h2>
-              <p>{report.processedRefunds.length} records · {formatMoney(report.refunded)} recorded</p>
+              <p>{report.processedRefundCount} records · {formatMoney(report.refunded)} recorded</p>
             </div>
           </div>
           <SummaryRows items={report.refundMethods} emptyMessage="No processed refunds in this window." />
@@ -216,7 +211,7 @@ export default function ReportsPage() {
           <div className="management-card__heading">
             <div>
               <h2 id="report-sessions-title">Gaming sessions by status</h2>
-              <p>{report.sessions.length} session records in the selected window</p>
+              <p>{report.sessionCount} session records in the selected window</p>
             </div>
           </div>
           <SummaryRows items={report.sessionGroups} emptyMessage="No session activity in this window." showAmounts={false} />
@@ -225,17 +220,17 @@ export default function ReportsPage() {
           <div className="management-card__heading">
             <div>
               <h2 id="report-reservations-title">Reservation activity</h2>
-              <p>{report.reservations.length} reservations in the selected window</p>
+              <p>{report.reservationCount} reservations in the selected window</p>
             </div>
           </div>
-          {report.reservations.length === 0 ? (
+          {report.reservationCount === 0 ? (
             <div className="empty-state empty-state--compact">
               <h3>No reservation activity</h3>
               <p>Reservation records will appear here when available.</p>
             </div>
           ) : (
             <ul className="report-record-list">
-              {report.reservations.slice(0, 8).map((reservation) => (
+              {report.reservations.map((reservation) => (
                 <li key={reservation.id}>
                   <span>{reservation.station?.stationNumber || 'Station unavailable'} · {reservation.status}</span>
                   <time dateTime={reservation.startAt}>{formatDateTime(reservation.startAt)}</time>

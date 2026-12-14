@@ -85,7 +85,7 @@ export default function AppShell() {
       window.removeEventListener('playsphere:payments-updated', onPaymentsUpdated);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [user.role, location.pathname]);
+  }, [user.role]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return undefined;

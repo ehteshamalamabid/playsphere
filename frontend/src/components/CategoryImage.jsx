@@ -35,6 +35,8 @@ export default function CategoryImage({ category, compact = false }) {
   }, [category.imageUrl]);
 
   const className = `category-image${compact ? ' category-image--compact' : ''}`;
+  const imageWidth = compact ? 68 : 128;
+  const imageHeight = compact ? 46 : 84;
   if (!category.imageUrl || unavailable) {
     return (
       <span
@@ -51,7 +53,17 @@ export default function CategoryImage({ category, compact = false }) {
   }
 
   return imageSource
-    ? <img className={className} src={imageSource} alt={`${category.name} facility`} />
+    ? (
+      <img
+        className={className}
+        src={imageSource}
+        alt={`${category.name} facility`}
+        width={imageWidth}
+        height={imageHeight}
+        loading="lazy"
+        decoding="async"
+      />
+    )
     : (
       <span className={`${className} category-image--placeholder`} aria-hidden="true">
         <span className="category-image__loading" />

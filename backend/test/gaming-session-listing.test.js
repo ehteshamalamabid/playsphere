@@ -3,11 +3,21 @@ import test from 'node:test';
 import { createGamingSessionService } from '../src/app/modules/gamingSession/gamingSession.services.js';
 
 test('completed-session listing filters and paginates at the database and includes payment balances', async () => {
-  const session = {
+  const guestSession = {
     id: 'session-completed',
     status: 'COMPLETED',
     appliedHourlyRate: null,
+    guestName: 'Walk-in Guest',
+    guestContact: '+8801712345678',
   };
+  const registeredSession = {
+    id: 'session-registered',
+    status: 'COMPLETED',
+    appliedHourlyRate: null,
+    customerId: 'customer-1',
+    customer: { id: 'customer-1', name: 'Registered Customer' },
+  };
+  const sessions = [guestSession, registeredSession];
   let findQuery;
   let countQuery;
   let balanceRequest;
@@ -16,7 +26,7 @@ test('completed-session listing filters and paginates at the database and includ
     gamingSession: {
       async findMany(query) {
         findQuery = query;
-        return [session];
+        return sessions;
       },
       async count(query) {
         countQuery = query;
@@ -27,7 +37,8 @@ test('completed-session listing filters and paginates at the database and includ
     async getSessionBalanceSummaries(requestActor, sessions) {
       balanceRequest = { requestActor, sessions };
       return {
-        [session.id]: { amountPaid: '15.00', outstanding: '5.00' },
+        [guestSession.id]: { amountPaid: '15.00', outstanding: '5.00' },
+        [registeredSession.id]: { amountPaid: '20.00', outstanding: '0.00' },
       };
     },
   });
@@ -46,8 +57,13 @@ test('completed-session listing filters and paginates at the database and includ
   assert.equal(findQuery.skip, 20);
   assert.equal(findQuery.take, 20);
   assert.equal(balanceRequest.requestActor, actor);
-  assert.deepEqual(balanceRequest.sessions, [session]);
+  assert.deepEqual(balanceRequest.sessions, sessions);
   assert.equal(result.sessions[0].paymentBalance.outstanding, '5.00');
+  assert.equal(result.sessions[0].guestName, 'Walk-in Guest');
+  assert.equal(result.sessions[0].guestContact, '+8801712345678');
+  assert.equal(result.sessions[1].customerId, 'customer-1');
+  assert.equal(result.sessions[1].customer.name, 'Registered Customer');
+  assert.equal(result.sessions[1].paymentBalance.outstanding, '0.00');
   assert.deepEqual(result.pagination, {
     page: 2,
     pageSize: 20,

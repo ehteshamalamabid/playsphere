@@ -83,6 +83,91 @@ test('empty periods produce explicit zero totals and period-sized buckets', () =
   )));
 });
 
+test('operational reports use grouped queries and return only reservation rows needed by the screen', async () => {
+  const calls = [];
+  const reservations = [
+    { id: 'reservation-1', startAt: new Date('2026-12-01T10:00:00.000Z'), status: 'COMPLETED', station: { stationNumber: 'A-1' } },
+  ];
+  const prisma = {
+    async $queryRaw() {
+      return [{ ready: true }];
+    },
+    async $transaction(queries) {
+      return Promise.all(queries);
+    },
+    payment: {
+      async groupBy(query) {
+        calls.push(['payments', query]);
+        return [
+          {
+            verificationStatus: 'VERIFIED',
+            method: 'CASH',
+            _count: { _all: 2 },
+            _sum: { amount: '100.50' },
+          },
+          {
+            verificationStatus: 'PENDING',
+            method: 'CARD',
+            _count: { _all: 1 },
+            _sum: { amount: '5.00' },
+          },
+          {
+            verificationStatus: 'LATE_MANUAL_HANDLING',
+            method: 'BANK',
+            _count: { _all: 2 },
+            _sum: { amount: '10.00' },
+          },
+        ];
+      },
+    },
+    paymentRefund: {
+      async groupBy(query) {
+        calls.push(['refunds', query]);
+        return [
+          { status: 'PROCESSED', method: 'CASH', _count: { _all: 1 }, _sum: { amount: '20.25' } },
+          { status: 'PENDING', method: 'CARD', _count: { _all: 3 }, _sum: { amount: '3.00' } },
+        ];
+      },
+    },
+    gamingSession: {
+      async groupBy(query) {
+        calls.push(['sessions', query]);
+        return [{ status: 'COMPLETED', _count: { _all: 3 } }];
+      },
+    },
+    reservation: {
+      async count(query) {
+        calls.push(['reservation-count', query]);
+        return query.where.status ? 4 : 9;
+      },
+      async findMany(query) {
+        calls.push(['reservations', query]);
+        return reservations;
+      },
+    },
+  };
+  const report = await createSalesReportService(prisma, () => now).getOperationalReport('7');
+
+  assert.equal(report.verifiedPaymentCount, 2);
+  assert.equal(report.grossVerified, '100.50');
+  assert.equal(report.processedRefundCount, 1);
+  assert.equal(report.refunded, '20.25');
+  assert.equal(report.pendingPaymentCount, 3);
+  assert.equal(report.upcomingReservationCount, 4);
+  assert.equal(report.sessionCount, 3);
+  assert.deepEqual(report.paymentMethods, [['CASH', { count: 2, amount: '100.50' }]]);
+  assert.deepEqual(report.refundMethods, [['CASH', { count: 1, amount: '20.25' }]]);
+  assert.equal(report.reservationCount, 9);
+  assert.deepEqual(report.reservations, reservations);
+  assert.equal(calls.length, 6);
+  assert.deepEqual(calls.find(([kind]) => kind === 'payments')[1].by, [
+    'verificationStatus',
+    'method',
+  ]);
+  assert.deepEqual(calls.find(([kind]) => kind === 'refunds')[1].by, ['status', 'method']);
+  assert.equal(calls.find(([kind]) => kind === 'reservations')[1].take, 8);
+});
+
 test('category revenue attributes reservations to saved category snapshots and prorates refunds', () => {
   const sessionAllocation = (paymentId, amount, categoryNameSnapshot) => ({
     paymentId,
@@ -142,35 +227,33 @@ test('sales endpoint is Owner-only and exposes aggregated records, not payment d
   ];
   const calls = [];
   const prisma = {
-    async $queryRaw() {
-      return [{ ready: true }];
+    async $queryRaw(strings, ...values) {
+      const query = strings.join(' ');
+      calls.push({ query, values });
+      if (query.includes('to_regclass')) return [{ ready: true }];
+      if (query.includes('"PaymentAllocation"')) {
+        return [{ bucket_index: 6, amount: '120.50' }];
+      }
+      if (query.includes('"PaymentRefund"')) {
+        return [{ bucket_index: 8, amount: '20.50' }];
+      }
+      return [];
     },
     user: {
       async findUnique({ where }) {
         return users.find(({ id }) => id === where.id) ?? null;
       },
     },
-    paymentAllocation: {
-      async findMany(query) {
-        calls.push(['allocations', query]);
-        return [{ amount: '120.50', payment: verified }];
-      },
-    },
-    paymentRefund: {
-      async findMany(query) {
-        calls.push(['refunds', query]);
-        return [{
-          amount: '20.50',
-          status: 'PROCESSED',
-          processedAt: '2026-12-02T02:00:00.000Z',
-          payment: { verificationStatus: 'VERIFIED' },
-        }];
-      },
-    },
   };
   const app = express();
+  const reportService = createSalesReportService(prisma, () => now);
   app.use('/api/reports', createSalesReportRouter(
-    createSalesReportService(prisma, () => now),
+    {
+      ...reportService,
+      async getOperationalReport(range) {
+        return { range };
+      },
+    },
     createAuthenticate(prisma),
   ));
   app.use(notFoundHandler);
@@ -205,13 +288,33 @@ test('sales endpoint is Owner-only and exposes aggregated records, not payment d
       Object.keys(response.body.data.report).sort(),
       ['buckets', 'endAt', 'period', 'startAt', 'timezone', 'totals'].sort(),
     );
-    assert.equal(calls[0][1].where.payment.verificationStatus, 'VERIFIED');
-    assert.deepEqual(calls[0][1].where.payment.verifiedAt, {
-      gte: new Date('2026-12-01T18:00:00.000Z'),
-      lt: new Date('2026-12-02T18:00:00.000Z'),
-    });
-    assert.equal(calls[1][1].where.status, 'PROCESSED');
-    assert.equal(calls[1][1].where.payment.verificationStatus, 'VERIFIED');
+    assert.equal(calls.length, 3);
+    const grossQuery = calls.find(({ query }) => query.includes('SUM(allocation.'));
+    const refundQuery = calls.find(({ query }) => query.includes('SUM(refund.'));
+    assert.match(grossQuery.query, /SUM\(allocation\."amount"\)/);
+    assert.match(grossQuery.query, /payment\."verificationStatus" = 'VERIFIED'/);
+    assert.match(refundQuery.query, /SUM\(refund\."amount"\)/);
+    assert.match(refundQuery.query, /refund\."status" = 'PROCESSED'/);
+    assert.ok(grossQuery.values.some((value) => (
+      value instanceof Date && value.getTime() === Date.parse('2026-12-01T18:00:00.000Z')
+    )));
+    assert.ok(refundQuery.values.some((value) => (
+      value instanceof Date && value.getTime() === Date.parse('2026-12-02T18:00:00.000Z')
+    )));
+    assert.equal((await get('/api/reports/operations?range=7')).status, 401);
+    assert.equal(
+      (await get('/api/reports/operations?range=7', tokens.EMPLOYEE)).status,
+      403,
+    );
+    assert.equal(
+      (await get('/api/reports/operations?range=7', tokens.CUSTOMER)).status,
+      403,
+    );
+    const operational = await get('/api/reports/operations?range=7', tokens.OWNER);
+    assert.equal(operational.status, 200);
+    assert.deepEqual(operational.body.data.report, { range: '7' });
+    assert.equal((await get('/api/reports/operations?range=365', tokens.OWNER)).status, 400);
+    assert.equal((await get('/api/reports/operations?range=7&foo=bar', tokens.OWNER)).status, 400);
     assert.equal((await get('/api/reports/sales?period=yearly', tokens.OWNER)).status, 400);
     assert.equal((await get('/api/reports/sales?period=daily&customerId=customer-1', tokens.OWNER)).status, 400);
   } finally {

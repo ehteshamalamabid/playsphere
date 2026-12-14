@@ -19,3 +19,13 @@ export function validateCategoryRevenueQuery(query) {
   }
   return { range };
 }
+
+export function validateOperationalReportQuery(query) {
+  const unknown = Object.keys(query).find((key) => key !== 'range');
+  if (unknown) throw new HttpError(400, `Unexpected query parameter: ${unknown}`);
+  const range = query.range ?? '30';
+  if (!['7', '30', '90', 'all'].includes(range)) {
+    throw new HttpError(400, 'range must be 7, 30, 90, or all');
+  }
+  return { range };
+}

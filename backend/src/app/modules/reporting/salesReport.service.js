@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { HttpError } from '../../utils/httpError.js';
 import { isPhase7SchemaReady } from '../../lib/paymentLock.js';
 
@@ -271,6 +272,49 @@ export function buildSalesReport(period, now, allocations, refunds) {
   };
 }
 
+function salesBucketEvents(rows, range, type) {
+  return rows.map(({ bucket_index: index, amount }) => {
+    if (!Number.isInteger(index) || index < 0 || index >= range.buckets.length) {
+      throw new RangeError('A sales report query returned an invalid bucket');
+    }
+    const eventAt = new Date(range.startAt.getTime() + index * range.stepMs);
+    return type === 'allocation'
+      ? {
+          amount,
+          payment: { verificationStatus: 'VERIFIED', verifiedAt: eventAt },
+        }
+      : {
+          amount,
+          status: 'PROCESSED',
+          processedAt: eventAt,
+          payment: { verificationStatus: 'VERIFIED' },
+        };
+  });
+}
+
+function money(value) {
+  return new Prisma.Decimal(value?.toString?.() ?? value ?? 0).toFixed(2);
+}
+
+function sumGroupAmounts(groups) {
+  return groups.reduce(
+    (sum, group) => sum.add(group._sum.amount ?? 0),
+    new Prisma.Decimal(0),
+  ).toFixed(2);
+}
+
+function methodGroups(groups) {
+  return groups
+    .map((group) => [
+      group.method || 'OTHER',
+      {
+        count: group._count._all,
+        amount: money(group._sum.amount),
+      },
+    ])
+    .sort((left, right) => Number(right[1].amount) - Number(left[1].amount));
+}
+
 export function createSalesReportService(prisma, clock = () => new Date()) {
   return {
     async getSalesReport(period) {
@@ -279,43 +323,128 @@ export function createSalesReportService(prisma, clock = () => new Date()) {
       if (!(await isPhase7SchemaReady(prisma))) {
         throw new HttpError(503, 'Phase 7 payment migration has not been applied');
       }
-      const reportRange = {
-        gte: range.startAt,
-        lt: range.endAt,
+      const [grossBuckets, refundBuckets] = await Promise.all([
+        prisma.$queryRaw`
+          SELECT
+            FLOOR(EXTRACT(EPOCH FROM (
+              payment."verifiedAt" - (${range.startAt}::timestamptz AT TIME ZONE 'UTC')
+            )) / ${range.stepMs / 1000})::int AS bucket_index,
+            SUM(allocation."amount") AS amount
+          FROM "PaymentAllocation" AS allocation
+          INNER JOIN "Payment" AS payment ON payment."id" = allocation."paymentId"
+          WHERE payment."verificationStatus" = 'VERIFIED'
+            AND payment."verifiedAt" >= (${range.startAt}::timestamptz AT TIME ZONE 'UTC')
+            AND payment."verifiedAt" < (${range.endAt}::timestamptz AT TIME ZONE 'UTC')
+          GROUP BY 1
+        `,
+        prisma.$queryRaw`
+          SELECT
+            FLOOR(EXTRACT(EPOCH FROM (
+              refund."processedAt" - (${range.startAt}::timestamptz AT TIME ZONE 'UTC')
+            )) / ${range.stepMs / 1000})::int AS bucket_index,
+            SUM(refund."amount") AS amount
+          FROM "PaymentRefund" AS refund
+          INNER JOIN "Payment" AS payment ON payment."id" = refund."paymentId"
+          WHERE refund."status" = 'PROCESSED'
+            AND payment."verificationStatus" = 'VERIFIED'
+            AND refund."processedAt" >= (${range.startAt}::timestamptz AT TIME ZONE 'UTC')
+            AND refund."processedAt" < (${range.endAt}::timestamptz AT TIME ZONE 'UTC')
+          GROUP BY 1
+        `,
+      ]);
+      return buildSalesReport(
+        period,
+        now,
+        salesBucketEvents(grossBuckets, range, 'allocation'),
+        salesBucketEvents(refundBuckets, range, 'refund'),
+      );
+    },
+    async getOperationalReport(range) {
+      if (!validCategoryRanges.includes(range)) {
+        throw new HttpError(400, 'range must be 7, 30, 90, or all');
+      }
+      const now = clock();
+      const createdAt = {
+        ...(range === 'all'
+          ? {}
+          : { gte: new Date(now.getTime() - Number(range) * 24 * 60 * 60 * 1000) }),
+        lte: now,
       };
-      const [allocations, refunds] = await Promise.all([
-        prisma.paymentAllocation.findMany({
-          where: {
-            payment: {
-              verificationStatus: 'VERIFIED',
-              verifiedAt: reportRange,
-            },
-          },
-          select: {
-            amount: true,
-            payment: {
-              select: {
-                verificationStatus: true,
-                verifiedAt: true,
-              },
-            },
-          },
+      if (!(await isPhase7SchemaReady(prisma))) {
+        throw new HttpError(503, 'Phase 7 payment migration has not been applied');
+      }
+      const [
+        paymentGroups,
+        refundGroups,
+        sessionGroups,
+        reservationCount,
+        upcomingReservationCount,
+        reservations,
+      ] = await prisma.$transaction([
+        prisma.payment.groupBy({
+          by: ['verificationStatus', 'method'],
+          where: { createdAt },
+          _count: { _all: true },
+          _sum: { amount: true },
         }),
-        prisma.paymentRefund.findMany({
+        prisma.paymentRefund.groupBy({
+          by: ['status', 'method'],
+          where: { createdAt },
+          _count: { _all: true },
+          _sum: { amount: true },
+        }),
+        prisma.gamingSession.groupBy({
+          by: ['status'],
           where: {
-            status: 'PROCESSED',
-            processedAt: reportRange,
-            payment: { verificationStatus: 'VERIFIED' },
+            status: 'COMPLETED',
+            OR: [
+              { endAt: createdAt },
+              { endAt: null, startAt: createdAt },
+            ],
           },
+          _count: { _all: true },
+        }),
+        prisma.reservation.count({ where: { startAt: createdAt } }),
+        prisma.reservation.count({
+          where: { status: 'CONFIRMED', startAt: { gt: now } },
+        }),
+        prisma.reservation.findMany({
+          where: { startAt: createdAt },
           select: {
-            amount: true,
+            id: true,
+            startAt: true,
             status: true,
-            processedAt: true,
-            payment: { select: { verificationStatus: true } },
+            station: { select: { stationNumber: true } },
           },
+          orderBy: [{ startAt: 'desc' }, { id: 'desc' }],
+          take: 8,
         }),
       ]);
-      return buildSalesReport(period, now, allocations, refunds);
+
+      const verifiedPayments = paymentGroups.filter(
+        ({ verificationStatus }) => verificationStatus === 'VERIFIED',
+      );
+      const pendingPayments = paymentGroups.filter(({ verificationStatus }) => (
+        ['PENDING', 'LATE_MANUAL_HANDLING'].includes(verificationStatus)
+      ));
+      const processedRefunds = refundGroups.filter(({ status }) => status === 'PROCESSED');
+      return {
+        verifiedPaymentCount: verifiedPayments.reduce((sum, group) => sum + group._count._all, 0),
+        grossVerified: sumGroupAmounts(verifiedPayments),
+        processedRefundCount: processedRefunds.reduce((sum, group) => sum + group._count._all, 0),
+        refunded: sumGroupAmounts(processedRefunds),
+        pendingPaymentCount: pendingPayments.reduce((sum, group) => sum + group._count._all, 0),
+        upcomingReservationCount,
+        sessionCount: sessionGroups.reduce((sum, group) => sum + group._count._all, 0),
+        sessionGroups: sessionGroups.map(({ status, _count }) => [
+          status,
+          { count: _count._all, amount: 0 },
+        ]),
+        paymentMethods: methodGroups(verifiedPayments),
+        refundMethods: methodGroups(processedRefunds),
+        reservationCount,
+        reservations,
+      };
     },
     async getCategoryRevenue(range) {
       const now = clock();

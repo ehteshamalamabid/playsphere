@@ -972,3 +972,55 @@ Verification:
 - The production OIDC test used injected SDK calls and placeholder test
   credentials; no live Blob request or external database verification was
   performed.
+
+## Production performance and diagnostics follow-up
+
+- Root cause of completed-session `P2028`: each session in a page called
+  `outstanding()`, opening its own interactive transaction and repeating schema,
+  target, allocation, and refund reads. A page of 20 sessions could therefore
+  start 20 transactions concurrently against the serverless pool (maximum 5),
+  causing transaction/connection contention and expiry.
+- Replaced the per-session path with one page-level transaction and a single
+  payment query for all page sessions. The query loads all verified allocations
+  for matched payments and processed refunds, then computes each session
+  summary in memory. Refund shares still use whole cents, proportional
+  allocation, and allocation-ID remainder order. Direct-session and
+  reservation-linked allocations, guest/registered session records, payment
+  statuses, outstanding amounts, and billing summaries remain present.
+- Sales chart queries now aggregate verified allocation amounts and processed
+  refunds by the existing Asia/Dhaka time buckets in PostgreSQL. Decimal sums
+  are preserved and the existing report builder still produces the API shape.
+  Added an Owner-only operations report endpoint using grouped payment/refund/
+  session reads and counts, returning only the eight reservation rows displayed
+  by the page. The Owner report no longer downloads four complete histories or
+  re-aggregates them in the browser. Existing category revenue refund
+  allocation logic remains unchanged and batched; no N+1 query was found.
+- No migration or index was added. Existing payment `createdAt`, refund
+  `(status, createdAt)`, allocation `paymentId`, and reservation station/customer
+  indexes were reviewed. The completed-session/report date filters do not have
+  an obvious dedicated composite index, but no representative `EXPLAIN` plan
+  was available from the guarded test database and production was not queried;
+  therefore no index was asserted necessary or generated.
+- Server errors now have a server-generated or validated `X-Request-ID` exposed
+  to browser clients. Prisma/database logs include safe code, model, sanitized
+  `meta.error`, method, path, and correlation ID; credentials, URLs, email,
+  phone-like values, amounts, and quoted values are redacted. Database errors
+  return generic client messages.
+- Category images now load lazily, decode asynchronously, and declare intrinsic
+  dimensions while preserving existing CSS sizes and public Blob URLs.
+  Employee pending-payment polling no longer restarts and performs an immediate
+  duplicate request on every navigation path change.
+
+Verification:
+- Backend database-independent tests — 71 passed, 0 failed, including new
+  completed-session balance/refund allocation, pagination, concurrent request,
+  reporting aggregation, and diagnostic privacy coverage.
+- Guarded backend `npm test` — refused to run because
+  `TEST_DATABASE_URL` is not configured for `playsphere_phase7_test`; the guard
+  stopped before connecting to any database. Integration tests remain to be run
+  after configuring that explicitly guarded test database.
+- Frontend tests — 35 passed, 0 failed. Production build — passed.
+- Prisma 7.10.1 validation and Client generation — passed. Backend syntax checks
+  — 93 JavaScript files passed.
+- `git diff --check` — passed. No database was accessed, no migration was
+  created/applied, and no deployment, staging, or commit was performed.

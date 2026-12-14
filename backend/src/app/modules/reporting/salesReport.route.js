@@ -4,6 +4,7 @@ import { validateQuery } from '../../middleware/validateRequest.js';
 import { createSalesReportController } from './salesReport.controller.js';
 import {
   validateCategoryRevenueQuery,
+  validateOperationalReportQuery,
   validateSalesReportQuery,
 } from './salesReport.validations.js';
 
@@ -13,6 +14,12 @@ export function createSalesReportRouter(salesReportService, authenticate) {
 
   router.use(authenticate);
   router.get('/sales', authorize('OWNER'), validateQuery(validateSalesReportQuery), controller.sales);
+  router.get(
+    '/operations',
+    authorize('OWNER'),
+    validateQuery(validateOperationalReportQuery),
+    controller.operations,
+  );
   router.get(
     '/category-revenue',
     authorize('OWNER'),
